@@ -221,6 +221,97 @@ def _grab_win32_clipboard_gif() -> list[tuple[bytes, str, str]]:
     return []
 
 
+_clipboard_image_fallback: tuple[bytes, str, str] | None = None
+
+
+def copy_image_to_clipboard(raw_bytes: bytes, name_hint: str = "copied-image") -> bool:
+    """Copy an image or animated GIF's bytes onto the OS clipboard as a bitmap (and native GIF if applicable)."""
+    global _clipboard_image_fallback
+    ext = _validate_image_bytes(raw_bytes)
+    if ext is None:
+        return False
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im.seek(0)
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            bmp_buf = io.BytesIO()
+            bg.save(bmp_buf, format="BMP")
+            dib_bytes = bmp_buf.getvalue()[14:]
+    except (UnidentifiedImageError, OSError, ValueError):
+        return False
+
+    stem = Path(name_hint).stem or ("copied-gif" if ext == ".gif" else "copied-image")
+    _clipboard_image_fallback = (raw_bytes, ext, stem)
+
+    if sys.platform == "win32":
+        try:
+            from ctypes import wintypes
+
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            u32.OpenClipboard.argtypes = [wintypes.HWND]
+            u32.OpenClipboard.restype = wintypes.BOOL
+            u32.EmptyClipboard.argtypes = []
+            u32.EmptyClipboard.restype = wintypes.BOOL
+            u32.CloseClipboard.argtypes = []
+            u32.CloseClipboard.restype = wintypes.BOOL
+            u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+            u32.SetClipboardData.restype = wintypes.HANDLE
+            u32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+            u32.RegisterClipboardFormatW.restype = wintypes.UINT
+            k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            k32.GlobalAlloc.restype = wintypes.HANDLE
+            k32.GlobalLock.argtypes = [wintypes.HANDLE]
+            k32.GlobalLock.restype = ctypes.c_void_p
+            k32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+            k32.GlobalUnlock.restype = wintypes.BOOL
+            k32.GlobalFree.argtypes = [wintypes.HANDLE]
+            k32.GlobalFree.restype = wintypes.HANDLE
+
+            def set_clipboard_blob(fmt_id: int, payload: bytes) -> bool:
+                if not fmt_id or not payload:
+                    return False
+                h_mem = k32.GlobalAlloc(0x0002, len(payload))  # GMEM_MOVEABLE
+                if not h_mem:
+                    return False
+                ptr = k32.GlobalLock(h_mem)
+                if not ptr:
+                    k32.GlobalFree(h_mem)
+                    return False
+                try:
+                    ctypes.memmove(ptr, payload, len(payload))
+                finally:
+                    k32.GlobalUnlock(h_mem)
+                if not u32.SetClipboardData(fmt_id, h_mem):
+                    k32.GlobalFree(h_mem)
+                    return False
+                return True
+
+            opened = False
+            for _ in range(5):
+                if u32.OpenClipboard(None):
+                    opened = True
+                    break
+            if opened:
+                try:
+                    u32.EmptyClipboard()
+                    set_clipboard_blob(8, dib_bytes)  # CF_DIB = 8
+                    if ext == ".gif":
+                        for fmt_name in ("image/gif", "GIF"):
+                            fmt_id = u32.RegisterClipboardFormatW(fmt_name)
+                            if fmt_id:
+                                set_clipboard_blob(fmt_id, raw_bytes)
+                finally:
+                    u32.CloseClipboard()
+        except OSError:
+            pass
+
+    return True
+
+
 def grab_clipboard_images() -> list[tuple[bytes, str, str]]:
     """Return a list of ``(raw_bytes, ext, name_hint)`` from the OS clipboard, or ``[]``."""
     win_gifs = _grab_win32_clipboard_gif()
@@ -230,7 +321,7 @@ def grab_clipboard_images() -> list[tuple[bytes, str, str]]:
     try:
         grabbed = ImageGrab.grabclipboard()
     except (OSError, ValueError, NotImplementedError, ChildProcessError):
-        return []
+        grabbed = None
 
     if isinstance(grabbed, list):
         items: list[tuple[bytes, str, str]] = []
@@ -241,13 +332,17 @@ def grab_clipboard_images() -> list[tuple[bytes, str, str]]:
                     items.append(load_image_file(p))
             except (OSError, ValueError):
                 continue
-        return items
+        if items:
+            return items
 
     if isinstance(grabbed, Image.Image):
         try:
             return [serialize_pil_image(grabbed)]
         except (OSError, ValueError):
-            return []
+            pass
+
+    if _clipboard_image_fallback is not None:
+        return [_clipboard_image_fallback]
 
     return []
 
@@ -263,6 +358,8 @@ class MarkdownEditorController:
         font_family: str = "Segoe UI",
         resolve_image: Callable[[str], bytes | None] | None = None,
         on_paste_image: Callable[[bytes, str, str], str | None] | None = None,
+        on_image_context_menu: Callable[[tk.Event, str], None] | None = None,
+        on_copy_image: Callable[[str], None] | None = None,
     ):
         self.textbox = textbox
         self.widget: tk.Text = textbox._textbox
@@ -271,6 +368,8 @@ class MarkdownEditorController:
         self.font_family = font_family
         self.resolve_image = resolve_image
         self.on_paste_image = on_paste_image
+        self.on_image_context_menu = on_image_context_menu
+        self.on_copy_image = on_copy_image
         self.live_preview = True  # when False (Source mode), syntax markers are never elided
         self.reading_mode = False  # when True, editing is disabled and all Markdown is rendered
         self._embedded_widgets: list[tk.Widget] = []
@@ -434,6 +533,7 @@ class MarkdownEditorController:
         w.bind("<MouseWheel>", self._on_mousewheel, add="+")
         w.bind("<Return>", self._on_return)
         w.bind("<<Paste>>", self._on_paste)
+        w.bind("<<Copy>>", self._on_copy, add="+")
 
         orig_yscroll = w.cget("yscrollcommand")
         if orig_yscroll:
@@ -476,6 +576,84 @@ class MarkdownEditorController:
             pass
 
     # --------------------------------------------------------- smart editing
+    def _on_copy(self, _event=None) -> str | None:
+        w = self.widget
+        if w.tag_ranges("sel"):
+            sel_text = w.get("sel.first", "sel.last").strip()
+            lines = [ln.strip() for ln in sel_text.splitlines() if ln.strip()]
+            if len(lines) == 1:
+                tokens = [t for t in parse_inline(lines[0]) if t.kind == "image" and t.target]
+                if len(tokens) == 1 and tokens[0].start == 0 and tokens[0].end == len(lines[0]):
+                    self.copy_image(tokens[0].target)
+            return None
+        target = self.selected_or_active_image_target()
+        if target and self.copy_image(target):
+            return "break"
+        return None
+
+    def selected_or_active_image_target(self) -> str | None:
+        """Return the image target for the current text selection or caret line, if any."""
+        w = self.widget
+        if w.tag_ranges("sel"):
+            sel_text = w.get("sel.first", "sel.last")
+            for ln in sel_text.splitlines():
+                for tok in parse_inline(ln):
+                    if tok.kind == "image" and tok.target:
+                        return tok.target
+        try:
+            idx = w.index("insert")
+            line_no, col = map(int, idx.split("."))
+            line = w.get(f"{line_no}.0", f"{line_no}.end")
+        except (tk.TclError, ValueError):
+            return None
+        img_tokens = [tok for tok in parse_inline(line) if tok.kind == "image" and tok.target]
+        for tok in img_tokens:
+            if tok.start <= col <= tok.end:
+                return tok.target
+        if len(img_tokens) == 1 and line.strip() == line[img_tokens[0].start:img_tokens[0].end].strip():
+            return img_tokens[0].target
+        return None
+
+    def image_target_at_event(self, event) -> str | None:
+        """Return the image target under a mouse event (either an embedded image label or raw token)."""
+        ev_widget = getattr(event, "widget", None)
+        if ev_widget is not None:
+            direct = getattr(ev_widget, "_md_image_target", None)
+            if direct:
+                return direct
+        if ev_widget is self.widget and hasattr(event, "x") and hasattr(event, "y"):
+            try:
+                tok = self._token_at_event(event, {"image"})
+                if tok and tok.target:
+                    return tok.target
+                idx = self.widget.index(f"@{event.x},{event.y}")
+                line_no = int(idx.split(".")[0])
+                line = self.widget.get(f"{line_no}.0", f"{line_no}.end")
+                img_tokens = [t for t in parse_inline(line) if t.kind == "image" and t.target]
+                if len(img_tokens) == 1 and line.strip() == line[img_tokens[0].start:img_tokens[0].end].strip():
+                    return img_tokens[0].target
+            except (tk.TclError, ValueError):
+                pass
+        return None
+
+    def copy_image(self, target: str | None = None) -> bool:
+        """Resolve ``target`` (or the selected/active image) and copy its image bytes to the OS clipboard."""
+        resolved_target = target or self.selected_or_active_image_target()
+        if not resolved_target or self.resolve_image is None:
+            return False
+        raw = self.resolve_image(resolved_target)
+        if not raw:
+            return False
+        ok = copy_image_to_clipboard(raw, Path(resolved_target).stem or "copied-image")
+        if ok and self.on_copy_image is not None:
+            self.on_copy_image(resolved_target)
+        return ok
+
+    def _on_media_right_click(self, event, target: str) -> str:
+        if self.on_image_context_menu is not None and target:
+            self.on_image_context_menu(event, target)
+        return "break"
+
     def _on_paste(self, _event=None) -> str | None:
         if self.reading_mode:
             return "break"
@@ -959,7 +1137,9 @@ class MarkdownEditorController:
                 bucket = existing_by_key.get((line_no, img_spec))
                 if bucket:
                     lbl = bucket.pop(0)
+                    setattr(lbl, "_md_image_target", tok.target)
                     lbl.bind("<Button-1>", lambda _e, ln=line_no, c=tok.start: self._focus_line(ln, c))
+                    lbl.bind("<Button-3>", lambda e, t=tok.target: self._on_media_right_click(e, t))
                     if len(media.frames) > 1 and lbl not in self._gif_jobs:
                         self._schedule_gif_frame(lbl, media)
                     kept_widgets.append(lbl)
@@ -1171,6 +1351,7 @@ class MarkdownEditorController:
         bg: str,
         source_line: int,
         source_col: int = 0,
+        target: str = "",
     ) -> tk.Label:
         idx = media.current_frame % len(media.frames)
         lbl = tk.Label(
@@ -1182,7 +1363,9 @@ class MarkdownEditorController:
             highlightbackground=resolve(Colors.border),
             cursor="arrow" if self.reading_mode else "hand2",
         )
+        setattr(lbl, "_md_image_target", target)
         lbl.bind("<Button-1>", lambda _e, ln=source_line, c=source_col: self._focus_line(ln, c))
+        lbl.bind("<Button-3>", lambda e, t=target: self._on_media_right_click(e, t))
         if len(media.frames) > 1:
             self._schedule_gif_frame(lbl, media)
         return lbl
@@ -1215,7 +1398,7 @@ class MarkdownEditorController:
     ) -> tk.Label | None:
         w = self.widget
         bg = resolve(Colors.bg)
-        lbl = self._create_media_label(w, media, bg, line_no, tok.start)
+        lbl = self._create_media_label(w, media, bg, line_no, tok.start, target=tok.target)
         setattr(lbl, "_md_spec", spec)
         was_undo = bool(w.cget("undo"))
         if was_undo:
@@ -1387,7 +1570,7 @@ class MarkdownEditorController:
                 max_w, max_h = self._parse_image_dimensions(visible, MAX_TABLE_IMAGE_WIDTH, MAX_TABLE_IMAGE_HEIGHT)
                 media = self._resolve_and_decode_media(tok.target, max_w, max_h)
                 if media is not None:
-                    img_lbl = self._create_media_label(row, media, bg, source_line, tok.start)
+                    img_lbl = self._create_media_label(row, media, bg, source_line, tok.start, target=tok.target)
                     img_lbl.pack(side="left", padx=2, pady=2)
                     pos = tok.end
                     continue

@@ -199,7 +199,7 @@ The following capabilities are **planned** for future releases and are not part 
 
 - [ ] **Encrypted Backups & Recovery** — Automated encrypted vault snapshots, integrity checks, and one-click restore workflows.
 - [ ] **Search & Navigation** — In-document find and replace, heading outline panel, and keyboard command palette.
-- [ ] **Knowledge Graph Visualization** — Interactive graph view for exploring note links and clusters.
+- [x] **Knowledge Graph Visualization** — Interactive graph view for exploring note links and clusters.
 - [ ] **Templates & Daily Notes** — Reusable note templates, frontmatter properties, and daily journaling shortcuts.
 - [ ] **Optional User-Controlled Sync** — Encrypted snapshot synchronization across devices without mandatory cloud accounts.
 

@@ -21,7 +21,9 @@ from .brand import APP_VERSION, icon_image, logo_image
 from .components import (
     Dialog, confirm, field_label, icon_button, primary_button, secondary_button, text_entry,
 )
+from .graph_view import KnowledgeGraphView
 from .markdown_editor import MarkdownEditorController, load_image_file
+from .tutorial import TutorialOverlay, TutorialStep
 from .styles import (
     COLOR_THEME_LABELS,
     Colors,
@@ -46,6 +48,8 @@ WELCOME_BODY = (
     "| `Ctrl+N` | New note |\n"
     "| `Ctrl+Shift+N` | New folder |\n"
     "| `Ctrl+F` | Search |\n"
+    "| `Ctrl+G` | Knowledge Graph view |\n"
+    "| `Alt+Left / Right` | Navigate back / forward |\n"
     "| `Ctrl+V` | Paste text, images or animated GIFs |\n"
     "| `Ctrl+Shift+I` | Insert image or GIF from disk |\n"
     "| `Ctrl+E` | Toggle Live Preview / Source |\n"
@@ -87,8 +91,20 @@ class MainView(ctk.CTkFrame):
         self._saved_geometry: str | None = None
         self._sticky_geometry: str | None = None
         self._pre_sticky_context_visible = True
+        self._filter_visible = False
+        self._active_ext_filters: set[str] = set()
+        self._nav_history: list[int] = []
+        self._nav_index: int = -1
+        self._navigating_history: bool = False
+        self.graph_visible: bool = False
         self.settings_dialog: Dialog | None = None
+        self.tutorial_overlay: TutorialOverlay | None = None
         self._build()
+        self.tutorial_overlay = TutorialOverlay(
+            self,
+            steps=self._build_tutorial_steps(),
+            on_finish=self._on_tutorial_finished,
+        )
         self._bind_shortcuts()
 
     # ------------------------------------------------------------------ layout
@@ -110,7 +126,7 @@ class MainView(ctk.CTkFrame):
         self.sidebar_frame = side
         side.grid_propagate(False)
         side.grid_columnconfigure(0, weight=1)
-        side.grid_rowconfigure(2, weight=1)
+        side.grid_rowconfigure(3, weight=1)
 
         header = ctk.CTkFrame(side, fg_color="transparent", height=48)
         header.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=(8, 0))
@@ -119,14 +135,22 @@ class MainView(ctk.CTkFrame):
         ctk.CTkLabel(header, text="", image=self.logo, width=22).grid(row=0, column=0, padx=(0, 8))
         self.vault_label = ctk.CTkLabel(header, text="Vault", font=Fonts.body_bold, text_color=Colors.text, anchor="w")
         self.vault_label.grid(row=0, column=1, sticky="ew")
-        icon_button(header, "note_plus", self.new_note, "New note  (Ctrl+N)", size=28, icon_size=16).grid(
-            row=0, column=2)
-        icon_button(header, "folder_plus", lambda: self.new_folder(), "New folder  (Ctrl+Shift+N)", size=28,
-                    icon_size=16).grid(row=0, column=3)
+        self.new_note_button = icon_button(
+            header, "note_plus", self.new_note, "New note  (Ctrl+N)", size=28, icon_size=16
+        )
+        self.new_note_button.grid(row=0, column=2)
+        self.new_folder_button = icon_button(
+            header, "folder_plus", lambda: self.new_folder(), "New folder  (Ctrl+Shift+N)", size=28, icon_size=16
+        )
+        self.new_folder_button.grid(row=0, column=3)
 
-        search_box = ctk.CTkFrame(side, fg_color=Colors.input_bg, border_width=1, border_color=Colors.border,
+        search_row = ctk.CTkFrame(side, fg_color="transparent", height=32)
+        search_row.grid(row=1, column=0, sticky="ew", padx=(12, 8), pady=(6, 6))
+        search_row.grid_columnconfigure(0, weight=1)
+
+        search_box = ctk.CTkFrame(search_row, fg_color=Colors.input_bg, border_width=1, border_color=Colors.border,
                                   corner_radius=Metrics.radius, height=32)
-        search_box.grid(row=1, column=0, sticky="ew", padx=12, pady=(6, 8))
+        search_box.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         search_box.pack_propagate(False)
         ctk.CTkLabel(search_box, text="", image=icon_image("search", 14, "faint"), width=16).pack(side="left",
                                                                                                 padx=(9, 2))
@@ -137,59 +161,113 @@ class MainView(ctk.CTkFrame):
         self.search.bind("<KeyRelease>", self.queue_search)
         self.search.bind("<Escape>", lambda _e: (self.search.delete(0, "end"), self.refresh_tree()))
 
+        self.filter_button = icon_button(
+            search_row, "filter", self.toggle_filter_bar, "Filter by file type", size=30, icon_size=15
+        )
+        self.filter_button.grid(row=0, column=1)
+
+        self.filter_panel = ctk.CTkFrame(side, fg_color="transparent")
+        self.filter_panel.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.filter_panel.grid_columnconfigure(0, weight=1)
+        self.filter_chips_frame = ctk.CTkFrame(self.filter_panel, fg_color="transparent")
+        self.filter_chips_frame.grid(row=0, column=0, sticky="ew")
+        self.filter_entry = ctk.CTkEntry(
+            self.filter_panel,
+            placeholder_text="Filter types (e.g. .md, .txt, .env)",
+            border_width=1,
+            border_color=Colors.border,
+            fg_color=Colors.input_bg,
+            text_color=Colors.text,
+            font=Fonts.small,
+            placeholder_text_color=Colors.text_faint,
+            height=26,
+            corner_radius=Metrics.radius - 2,
+        )
+        self.filter_entry.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.filter_entry.bind("<KeyRelease>", self._on_filter_entry_change)
+        self.filter_entry.bind("<Escape>", lambda _e: self.clear_file_filters())
+        self.filter_panel.grid_remove()
+
         self.tree = ctk.CTkScrollableFrame(side, fg_color="transparent", corner_radius=0,
                                            scrollbar_button_color=Colors.border,
                                            scrollbar_button_hover_color=Colors.text_faint)
-        self.tree.grid(row=2, column=0, sticky="nsew", padx=(4, 0))
+        self.tree.grid(row=3, column=0, sticky="nsew", padx=(4, 0))
         self.tree.bind("<Button-1>", lambda _e: self._select(None))
         self.tree.bind("<Button-3>", lambda e: self._show_context_menu(e, None))
         self.row_action = icon_button(self.tree, "trash", self._delete_hovered, "Delete", size=22, icon_size=14)
 
-        ctk.CTkFrame(side, height=1, corner_radius=0, fg_color=Colors.border).grid(row=3, column=0, sticky="ew")
+        ctk.CTkFrame(side, height=1, corner_radius=0, fg_color=Colors.border).grid(row=4, column=0, sticky="ew")
         footer = ctk.CTkFrame(side, fg_color="transparent", height=44)
-        footer.grid(row=4, column=0, sticky="ew", padx=8, pady=6)
-        icon_button(footer, "settings", self.show_settings, "Settings  (Ctrl+,)").pack(side="left")
-        icon_button(footer, "theme", self.toggle_theme, "Toggle light / dark").pack(side="left", padx=(2, 0))
-        icon_button(footer, "export", lambda: self.export_vault_zip(0), "Export vault as .zip").pack(
-            side="left", padx=(2, 0))
-        icon_button(footer, "lock", self.lock, "Lock vault  (Ctrl+L)").pack(side="right")
+        footer.grid(row=5, column=0, sticky="ew", padx=8, pady=6)
+        self.settings_button = icon_button(footer, "settings", self.show_settings, "Settings  (Ctrl+,)")
+        self.settings_button.pack(side="left")
+        self.theme_button = icon_button(footer, "theme", self.toggle_theme, "Toggle light / dark")
+        self.theme_button.pack(side="left", padx=(2, 0))
+        self.sidebar_graph_button = icon_button(
+            footer, "graph", self.toggle_graph_view, "Knowledge Graph  (Ctrl+G)"
+        )
+        self.sidebar_graph_button.pack(side="left", padx=(2, 0))
+        self.export_button = icon_button(
+            footer, "export", lambda: self.export_vault_zip(0), "Export vault as .zip"
+        )
+        self.export_button.pack(side="left", padx=(2, 0))
+        self.help_button = icon_button(
+            footer, "help", self.start_tutorial, "Interactive button tutorial"
+        )
+        self.help_button.pack(side="left", padx=(2, 0))
+        self.lock_button = icon_button(footer, "lock", self.lock, "Lock vault  (Ctrl+L)")
+        self.lock_button.pack(side="right")
 
     def _build_editor(self) -> None:
         center = ctk.CTkFrame(self, fg_color=Colors.bg, corner_radius=0)
         center.grid(row=0, column=2, sticky="nsew")
         center.grid_rowconfigure(2, weight=1)
         center.grid_columnconfigure(0, weight=1)
+        self.center_frame = center
 
         bar = ctk.CTkFrame(center, fg_color="transparent", height=44)
-        bar.grid(row=0, column=0, sticky="ew", padx=(28, 12), pady=(6, 0))
-        bar.grid_columnconfigure(0, weight=1)
+        bar.grid(row=0, column=0, sticky="ew", padx=(24, 12), pady=(6, 0))
+        bar.grid_columnconfigure(2, weight=1)
         self.editor_bar = bar
+        self.back_button = icon_button(
+            bar, "arrow_left", self.navigate_back, "Navigate back  (Alt+Left)", size=28, icon_size=16, tone="faint"
+        )
+        self.back_button.grid(row=0, column=0, padx=(0, 2))
+        self.forward_button = icon_button(
+            bar, "arrow_right", self.navigate_forward, "Navigate forward  (Alt+Right)", size=28, icon_size=16, tone="faint"
+        )
+        self.forward_button.grid(row=0, column=1, padx=(0, 6))
         self.breadcrumb = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_sub, anchor="w")
-        self.breadcrumb.grid(row=0, column=0, sticky="ew")
+        self.breadcrumb.grid(row=0, column=2, sticky="ew")
         self.status = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_faint)
-        self.status.grid(row=0, column=1, padx=(8, 8))
+        self.status.grid(row=0, column=3, padx=(8, 8))
         self.insert_image_button = icon_button(
             bar, "image", self.insert_image_dialog, "Insert image or GIF  (Ctrl+Shift+I)"
         )
-        self.insert_image_button.grid(row=0, column=2, padx=(0, 2))
+        self.insert_image_button.grid(row=0, column=4, padx=(0, 2))
         self.delete_button = icon_button(bar, "trash", self.delete_current_note, "Delete note")
-        self.delete_button.grid(row=0, column=3)
+        self.delete_button.grid(row=0, column=5)
         self.reading_mode_button = icon_button(
             bar, "book", self.toggle_reading_mode, "Toggle reading mode  (Ctrl+R)"
         )
-        self.reading_mode_button.grid(row=0, column=4, padx=(2, 0))
+        self.reading_mode_button.grid(row=0, column=6, padx=(2, 0))
+        self.graph_button = icon_button(
+            bar, "graph", self.toggle_graph_view, "Knowledge Graph  (Ctrl+G)"
+        )
+        self.graph_button.grid(row=0, column=7, padx=(2, 0))
         self.sticky_button = icon_button(
             bar, "sticky", self.toggle_sticky_mode, "Sticky note mode  (Ctrl+Shift+S)"
         )
-        self.sticky_button.grid(row=0, column=5, padx=(2, 0))
+        self.sticky_button.grid(row=0, column=8, padx=(2, 0))
         self.pin_button = icon_button(
             bar, "pin", self.toggle_pin_window, "Pin above other windows  (Ctrl+Shift+P)"
         )
-        self.pin_button.grid(row=0, column=6, padx=(2, 0))
+        self.pin_button.grid(row=0, column=9, padx=(2, 0))
         self.context_panel_button = icon_button(
             bar, "panel_right", self.toggle_context_panel, "Toggle backlinks panel"
         )
-        self.context_panel_button.grid(row=0, column=7, padx=(2, 0))
+        self.context_panel_button.grid(row=0, column=10, padx=(2, 0))
+        self._update_nav_buttons()
 
         self.title = ctk.CTkEntry(center, placeholder_text="Untitled", font=Fonts.title, border_width=0,
                                   fg_color="transparent", text_color=Colors.text,
@@ -215,6 +293,8 @@ class MainView(ctk.CTkFrame):
             font_family=self._editor_family,
             resolve_image=self._resolve_image_bytes,
             on_paste_image=self._store_pasted_image,
+            on_image_context_menu=self._show_editor_context_menu,
+            on_copy_image=self._on_copied_image,
         )
         text.bind("<Button-3>", self._show_editor_context_menu)
         self.editor.bind("<KeyRelease>", self.queue_save)
@@ -228,6 +308,12 @@ class MainView(ctk.CTkFrame):
         ctk.CTkLabel(self.empty_state, text="Select a note in the sidebar or create a new one.",
                      font=Fonts.body, text_color=Colors.text_sub).pack(pady=(4, 16))
         primary_button(self.empty_state, "New note", self.new_note, width=120).pack()
+
+        self.graph_view = KnowledgeGraphView(
+            center,
+            on_open_note=self._open_note_from_graph,
+            on_close=lambda: self.set_graph_view(False),
+        )
 
     def _build_context_panel(self) -> None:
         self.context_panel = ctk.CTkFrame(self, width=Metrics.context_width, fg_color=Colors.sidebar,
@@ -255,8 +341,11 @@ class MainView(ctk.CTkFrame):
             "<Control-P>": self.toggle_pin_window,
             "<Control-e>": self.toggle_editor_mode,
             "<Control-r>": self.toggle_reading_mode,
+            "<Control-g>": self.toggle_graph_view,
             "<Control-l>": self.lock,
             "<Control-comma>": self.show_settings,
+            "<Alt-Left>": self.navigate_back,
+            "<Alt-Right>": self.navigate_forward,
         }
         for sequence, action in shortcuts.items():
             root.bind(sequence, lambda _e, action=action: self._run_shortcut(action), add="+")
@@ -327,7 +416,15 @@ class MainView(ctk.CTkFrame):
         self.vault_label.configure(text=self.vault.name)
         self.note_id = None
         self.selection = None
+        self._nav_history.clear()
+        self._nav_index = -1
+        self._navigating_history = False
+        self._update_nav_buttons()
+        self.set_graph_view(False)
         self.search.delete(0, "end")
+        self.filter_entry.delete(0, "end")
+        self._active_ext_filters.clear()
+        self.set_filter_bar_visible(False)
         self.expanded_folders = set()
         self._reload()
         if not self._all_notes and not self._folders:
@@ -340,12 +437,16 @@ class MainView(ctk.CTkFrame):
         else:
             self._show_empty_state()
         self._apply_editor_theme()
+        if cf.get_preference("tutorial_completed", "") != "1":
+            self.start_tutorial()
 
     def lock(self, navigate: bool = True) -> None:
         """Save, close the vault and drop decrypted content from the UI."""
         if self.vault is None:
             return
         self.save()
+        if self.tutorial_overlay is not None and self.tutorial_overlay.active:
+            self.tutorial_overlay.stop()
         for job in (self._save_job, self._search_job):
             if job:
                 self.after_cancel(job)
@@ -358,6 +459,14 @@ class MainView(ctk.CTkFrame):
         self.selection = None
         self._all_notes, self._folders = [], []
         self._note_links.clear()
+        self._nav_history.clear()
+        self._nav_index = -1
+        self._navigating_history = False
+        self._update_nav_buttons()
+        self.set_graph_view(False)
+        self._active_ext_filters.clear()
+        self.filter_entry.delete(0, "end")
+        self.set_filter_bar_visible(False)
         self.set_sticky_mode(False, announce=False)
         self.set_pinned(False, announce=False)
         self.set_reading_mode(False, announce=False)
@@ -381,6 +490,139 @@ class MainView(ctk.CTkFrame):
             note.id: {link.casefold() for link in Vault.links(note.content)}
             for note in self._all_notes
         }
+        if self._filter_visible:
+            self._rebuild_filter_chips()
+
+    # ------------------------------------------------------------- file filters
+    @staticmethod
+    def _normalize_ext_token(token: str) -> str:
+        t = token.strip().lower().lstrip("*")
+        if not t:
+            return ""
+        if not t.startswith("."):
+            t = f".{t}"
+        if t == ".markdown":
+            return ".md"
+        return t
+
+    def _active_extensions(self) -> set[str]:
+        active = set(self._active_ext_filters)
+        raw = self.filter_entry.get().strip()
+        if raw:
+            for part in re.split(r"[,;\s]+", raw):
+                norm = self._normalize_ext_token(part)
+                if norm:
+                    active.add(norm)
+        return active
+
+    def _note_matches_filter(self, note: Note, active_exts: set[str] | None = None) -> bool:
+        if active_exts is None:
+            active_exts = self._active_extensions()
+        if not active_exts:
+            return True
+        ext = (getattr(note, "extension", ".md") or ".md").lower()
+        if ext == ".markdown":
+            ext = ".md"
+        return ext in active_exts
+
+    def _filtered_notes(self) -> list[Note]:
+        active = self._active_extensions()
+        if not active:
+            return list(self._all_notes)
+        return [note for note in self._all_notes if self._note_matches_filter(note, active)]
+
+    def toggle_filter_bar(self) -> None:
+        self.set_filter_bar_visible(not self._filter_visible)
+
+    def set_filter_bar_visible(self, visible: bool) -> None:
+        self._filter_visible = bool(visible)
+        if self._filter_visible:
+            self._rebuild_filter_chips()
+            self.filter_panel.grid()
+        else:
+            self.filter_panel.grid_remove()
+        self._update_filter_button_state()
+
+    def _update_filter_button_state(self) -> None:
+        has_active = bool(self._active_extensions())
+        highlighted = self._filter_visible or has_active
+        self.filter_button.configure(
+            image=icon_image("filter", 15, "primary" if highlighted else "muted"),
+            fg_color=Colors.selected if highlighted else "transparent",
+        )
+
+    def toggle_extension_filter(self, ext: str) -> None:
+        norm = self._normalize_ext_token(ext)
+        if not norm:
+            return
+        if norm in self._active_ext_filters:
+            self._active_ext_filters.remove(norm)
+        else:
+            self._active_ext_filters.add(norm)
+        self._rebuild_filter_chips()
+        self._update_filter_button_state()
+        self.refresh_tree()
+
+    def clear_file_filters(self) -> None:
+        self._active_ext_filters.clear()
+        self.filter_entry.delete(0, "end")
+        if self._filter_visible:
+            self._rebuild_filter_chips()
+        self._update_filter_button_state()
+        self.refresh_tree()
+
+    def _on_filter_entry_change(self, _event=None) -> None:
+        self._update_filter_button_state()
+        self.refresh_tree()
+
+    def _rebuild_filter_chips(self) -> None:
+        for child in self.filter_chips_frame.winfo_children():
+            child.destroy()
+        present_exts: set[str] = set()
+        for note in self._all_notes:
+            ext = (getattr(note, "extension", ".md") or ".md").lower()
+            if ext == ".markdown":
+                ext = ".md"
+            if ext:
+                present_exts.add(ext)
+        for default_ext in (".md", ".txt", ".ini", ".env"):
+            present_exts.add(default_ext)
+        for ext in self._active_ext_filters:
+            present_exts.add(ext)
+        ordered = sorted(present_exts, key=lambda e: (e not in {".md", ".txt", ".ini", ".env"}, e))
+
+        all_active = not self._active_ext_filters and not self.filter_entry.get().strip()
+        row = ctk.CTkFrame(self.filter_chips_frame, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 2))
+        col_count = 0
+
+        def make_chip(label_text: str, selected: bool, cmd) -> None:
+            nonlocal row, col_count
+            if col_count >= 4:
+                row = ctk.CTkFrame(self.filter_chips_frame, fg_color="transparent")
+                row.pack(fill="x", pady=(2, 0))
+                col_count = 0
+            btn = ctk.CTkButton(
+                row,
+                text=label_text,
+                command=cmd,
+                height=22,
+                width=44,
+                corner_radius=Metrics.radius - 2,
+                font=Fonts.small,
+                fg_color=Colors.primary if selected else Colors.input_bg,
+                hover_color=Colors.primary_hover if selected else Colors.hover,
+                text_color=Colors.on_primary if selected else Colors.text_sub,
+                border_width=0 if selected else 1,
+                border_color=Colors.border,
+            )
+            btn.pack(side="left", padx=(0, 4))
+            col_count += 1
+
+        make_chip("All", all_active, self.clear_file_filters)
+        for ext in ordered:
+            is_sel = ext in self._active_ext_filters
+            make_chip(ext, is_sel, lambda e=ext: self.toggle_extension_filter(e))
 
     def _note(self, note_id: int | None):
         return next((note for note in self._all_notes if note.id == note_id), None)
@@ -442,13 +684,27 @@ class MainView(ctk.CTkFrame):
         for folder in self._folders:
             children.setdefault(folder.parent_id, []).append(folder)
         notes_by_folder: dict[int, list] = {}
-        for note in self._all_notes:
+        for note in self._filtered_notes():
             notes_by_folder.setdefault(note.folder_id, []).append(note)
         known_folders = {folder.id for folder in self._folders}
+        has_active_filter = bool(self._active_extensions())
+        folders_with_matches: set[int] = set()
+        if has_active_filter:
+            folder_map = {f.id: f.parent_id for f in self._folders}
+            for fid, items in notes_by_folder.items():
+                if items:
+                    curr = fid
+                    seen = set()
+                    while curr and curr not in seen:
+                        seen.add(curr)
+                        folders_with_matches.add(curr)
+                        curr = folder_map.get(curr, 0)
 
         def render(parent_id: int, depth: int) -> None:
             for folder in sorted(children.get(parent_id, []), key=lambda item: item.name.casefold()):
-                expanded = folder.id in self.expanded_folders
+                if has_active_filter and folder.id not in folders_with_matches:
+                    continue
+                expanded = folder.id in self.expanded_folders or has_active_filter
                 self._make_row(("folder", folder.id), depth, folder.name, "folder",
                                "chevron_down" if expanded else "chevron_right")
                 if expanded:
@@ -462,12 +718,13 @@ class MainView(ctk.CTkFrame):
 
         render(0, 0)
         if not self._rows:
-            ctk.CTkLabel(self.tree, text="This vault is empty.", font=Fonts.small, text_color=Colors.text_faint,
+            empty_msg = "No files match filter." if has_active_filter else "This vault is empty."
+            ctk.CTkLabel(self.tree, text=empty_msg, font=Fonts.small, text_color=Colors.text_faint,
                          anchor="w").pack(fill="x", padx=12, pady=8)
 
     def _render_search_results(self, query: str) -> None:
         pattern = re.compile(re.escape(query), re.IGNORECASE)
-        matches = [note for note in self._all_notes
+        matches = [note for note in self._filtered_notes()
                    if query in note.title.casefold() or pattern.search(note.content) is not None]
         if not matches:
             ctk.CTkLabel(self.tree, text="No matching notes", font=Fonts.small, text_color=Colors.text_faint,
@@ -562,6 +819,8 @@ class MainView(ctk.CTkFrame):
             self._select(key)
             self.toggle_folder(item_id)
         else:
+            if self.graph_visible:
+                self.set_graph_view(False)
             self.open_note(item_id)
         return "break"
 
@@ -610,6 +869,8 @@ class MainView(ctk.CTkFrame):
                 menu.add_command(label="Export vault as .zip…", command=lambda: self.export_vault_zip(0))
         else:
             menu.add_command(label="Open", command=lambda: self.open_note(key[1]))
+            if self.vault.is_encrypted:
+                menu.add_command(label="Download note…", command=lambda: self.download_note(key[1]))
             menu.add_separator()
             menu.add_command(label="Delete note…", command=lambda: self.delete_note(key[1]))
         try:
@@ -628,11 +889,138 @@ class MainView(ctk.CTkFrame):
         self._search_job = None
         self.refresh_tree()
 
+    # ------------------------------------------------------------ knowledge graph
+    def toggle_graph_view(self) -> None:
+        if not self.vault:
+            return
+        self.set_graph_view(not self.graph_visible)
+
+    def set_graph_view(self, visible: bool) -> None:
+        self.graph_visible = bool(visible)
+        for btn in (getattr(self, "graph_button", None), getattr(self, "sidebar_graph_button", None)):
+            if btn is not None:
+                btn.configure(
+                    image=icon_image("graph", 17, "primary" if self.graph_visible else "muted"),
+                    fg_color=Colors.selected if self.graph_visible else "transparent",
+                )
+        if self.graph_visible and self.vault is not None:
+            if self.tutorial_overlay is not None and self.tutorial_overlay.active:
+                self.tutorial_overlay.stop()
+            self.save()
+            self.graph_view.set_graph_data(self._all_notes, self._note_links, self.note_id)
+            self.graph_view.grid(row=0, column=0, rowspan=3, sticky="nsew")
+            self.graph_view.lift()
+        else:
+            self.graph_view.stop()
+            self.graph_view.grid_remove()
+
+    def _open_note_from_graph(self, note_id: int) -> None:
+        self.set_graph_view(False)
+        self.open_note(note_id)
+
+    # ------------------------------------------------------------ navigation
+    def _record_navigation(self, note_id: int) -> None:
+        if self._navigating_history:
+            return
+        if self._nav_index >= 0 and self._nav_index < len(self._nav_history):
+            if self._nav_history[self._nav_index] == note_id:
+                self._update_nav_buttons()
+                return
+            self._nav_history = self._nav_history[: self._nav_index + 1]
+        if not self._nav_history or self._nav_history[-1] != note_id:
+            self._nav_history.append(note_id)
+            if len(self._nav_history) > 100:
+                self._nav_history = self._nav_history[-100:]
+        self._nav_index = len(self._nav_history) - 1
+        self._update_nav_buttons()
+
+    def _prune_navigation_history(self, removed_note_ids: set[int]) -> None:
+        if not self._nav_history or not removed_note_ids:
+            return
+        new_history: list[int] = []
+        new_index = -1
+        for idx, nid in enumerate(self._nav_history):
+            if nid in removed_note_ids:
+                continue
+            if new_history and new_history[-1] == nid:
+                if idx <= self._nav_index:
+                    new_index = len(new_history) - 1
+                continue
+            new_history.append(nid)
+            if idx <= self._nav_index:
+                new_index = len(new_history) - 1
+        if new_history and new_index < 0:
+            new_index = 0
+        self._nav_history = new_history
+        self._nav_index = new_index
+        self._update_nav_buttons()
+
+    def can_go_back(self) -> bool:
+        return self.vault is not None and self._nav_index > 0
+
+    def can_go_forward(self) -> bool:
+        return self.vault is not None and 0 <= self._nav_index < len(self._nav_history) - 1
+
+    def _update_nav_buttons(self) -> None:
+        if not hasattr(self, "back_button") or not hasattr(self, "forward_button"):
+            return
+        back_ok = self.can_go_back()
+        fwd_ok = self.can_go_forward()
+        self.back_button.configure(
+            state="normal" if back_ok else "disabled",
+            image=icon_image("arrow_left", 16, "muted" if back_ok else "faint"),
+        )
+        self.forward_button.configure(
+            state="normal" if fwd_ok else "disabled",
+            image=icon_image("arrow_right", 16, "muted" if fwd_ok else "faint"),
+        )
+
+    def navigate_back(self) -> None:
+        if not self.can_go_back():
+            return
+        while self._nav_index > 0:
+            self._nav_index -= 1
+            target_id = self._nav_history[self._nav_index]
+            if self._note(target_id) is None:
+                self._reload()
+            if self._note(target_id) is not None:
+                self._navigating_history = True
+                try:
+                    self.open_note(target_id, record_history=False)
+                finally:
+                    self._navigating_history = False
+                self._update_nav_buttons()
+                return
+            self._nav_history.pop(self._nav_index)
+        self._update_nav_buttons()
+
+    def navigate_forward(self) -> None:
+        if not self.can_go_forward():
+            return
+        while self._nav_index < len(self._nav_history) - 1:
+            self._nav_index += 1
+            target_id = self._nav_history[self._nav_index]
+            if self._note(target_id) is None:
+                self._reload()
+            if self._note(target_id) is not None:
+                self._navigating_history = True
+                try:
+                    self.open_note(target_id, record_history=False)
+                finally:
+                    self._navigating_history = False
+                self._update_nav_buttons()
+                return
+            self._nav_history.pop(self._nav_index)
+            self._nav_index -= 1
+        self._update_nav_buttons()
+
     # ----------------------------------------------------------------- notes
-    def open_note(self, note_id: int) -> None:
+    def open_note(self, note_id: int, record_history: bool = True) -> None:
         if not self.vault:
             return
         if note_id == self.note_id and self._note(note_id) is not None:
+            if record_history:
+                self._record_navigation(note_id)
             return
         self.save()
         if not self._all_notes:
@@ -648,6 +1036,10 @@ class MainView(ctk.CTkFrame):
         self.note_id = note.id
         self.folder_id = note.folder_id
         self._saved_title = note.title
+        if record_history:
+            self._record_navigation(note.id)
+        else:
+            self._update_nav_buttons()
         self.empty_state.grid_forget()
         self._set_title_text(note.title)
         self.md_controller.reset()
@@ -689,6 +1081,8 @@ class MainView(ctk.CTkFrame):
     def new_note(self, folder_id: int | None = None) -> None:
         if not self.vault:
             return
+        if self.graph_visible:
+            self.set_graph_view(False)
         if self.md_controller.reading_mode:
             self.set_reading_mode(False, announce=False)
         self.save()
@@ -727,6 +1121,7 @@ class MainView(ctk.CTkFrame):
         self.vault.delete_note(note_id)
         if self.selection == ("note", note_id):
             self.selection = None
+        self._prune_navigation_history({note_id})
         self._reload()
         self.refresh_tree()
         if self.note_id is None:
@@ -818,6 +1213,7 @@ class MainView(ctk.CTkFrame):
     def _delete_folder_now(self, folder_id: int, ids: set[int]) -> None:
         if not self.vault:
             return
+        removed_note_ids = {note.id for note in self._all_notes if note.folder_id in ids}
         open_note = self._note(self.note_id)
         if open_note and open_note.folder_id in ids:
             self._cancel_save()
@@ -826,6 +1222,7 @@ class MainView(ctk.CTkFrame):
         self.expanded_folders -= ids
         if self.selection and self.selection[0] == "folder" and self.selection[1] in ids:
             self.selection = None
+        self._prune_navigation_history(removed_note_ids)
         self._reload()
         self.refresh_tree()
         if self.note_id is None:
@@ -874,6 +1271,7 @@ class MainView(ctk.CTkFrame):
             note.is_markdown if note else True,
             note.created_at if note else "",
             note.updated_at if note else "",
+            note.extension if note else ".md",
         )
         self._all_notes = [updated if item.id == self.note_id else item for item in self._all_notes]
         self._note_links[self.note_id] = {link.casefold() for link in Vault.links(content)}
@@ -914,6 +1312,9 @@ class MainView(ctk.CTkFrame):
         """Re-resolve plain-Tk colours that CustomTkinter does not manage."""
         self.md_controller.set_font_family(self._editor_family)
         self.md_controller.apply_theme()
+        self.graph_view.apply_theme()
+        if self.tutorial_overlay is not None and self.tutorial_overlay.active:
+            self.tutorial_overlay.apply_theme()
         self.render_markdown()
 
     def toggle_editor_mode(self) -> None:
@@ -989,12 +1390,20 @@ class MainView(ctk.CTkFrame):
             self.queue_save()
             self.editor.focus_set()
 
-    def _show_editor_context_menu(self, event) -> str:
+    def _on_copied_image(self, _target: str) -> None:
+        self.status.configure(text="Copied image to clipboard", text_color=Colors.text_faint)
+
+    def _show_editor_context_menu(self, event, image_target: str | None = None) -> str:
         if not self.vault or self.note_id is None:
             return "break"
         tb = self.editor._textbox
         has_sel = bool(tb.tag_ranges("sel"))
         readonly = self.md_controller.reading_mode
+        img_target = (
+            image_target
+            or self.md_controller.image_target_at_event(event)
+            or self.md_controller.selected_or_active_image_target()
+        )
         menu = tk.Menu(
             self,
             tearoff=0,
@@ -1006,6 +1415,12 @@ class MainView(ctk.CTkFrame):
             relief="flat",
             font=Fonts.body,
         )
+        if img_target:
+            menu.add_command(
+                label="Copy image",
+                command=lambda t=img_target: self.md_controller.copy_image(t),
+            )
+            menu.add_separator()
         if not readonly:
             menu.add_command(
                 label="Cut",
@@ -1014,8 +1429,12 @@ class MainView(ctk.CTkFrame):
             )
         menu.add_command(
             label="Copy",
-            state="normal" if has_sel else "disabled",
-            command=lambda: tb.event_generate("<<Copy>>"),
+            state="normal" if (has_sel or bool(img_target)) else "disabled",
+            command=(
+                (lambda t=img_target: self.md_controller.copy_image(t))
+                if (not has_sel and img_target)
+                else (lambda: tb.event_generate("<<Copy>>"))
+            ),
         )
         if not readonly:
             menu.add_command(label="Paste", command=lambda: tb.event_generate("<<Paste>>"))
@@ -1028,9 +1447,14 @@ class MainView(ctk.CTkFrame):
         return "break"
 
     def _open_wikilink_target(self, raw_target: str) -> None:
-        """Open the vault note targeted by a clicked wiki link."""
-        target = raw_target.strip().casefold()
-        note = next((item for item in self._all_notes if item.title.casefold() == target), None)
+        """Open the vault note targeted by a clicked wiki link or relative Markdown link."""
+        cleaned = raw_target.strip().replace("\\", "/")
+        if "#" in cleaned:
+            cleaned = cleaned.split("#", 1)[0].strip()
+        base = cleaned.rsplit("/", 1)[-1].strip()
+        stem = base.removesuffix(".md").removesuffix(".markdown").strip()
+        candidates = {c.casefold() for c in (cleaned, base, stem) if c}
+        note = next((item for item in self._all_notes if item.title.casefold() in candidates), None)
         if note:
             self.open_note(note.id)
         else:
@@ -1112,6 +1536,8 @@ class MainView(ctk.CTkFrame):
             fg_color=Colors.selected if enabled else "transparent",
         )
         if enabled:
+            if self.tutorial_overlay is not None and self.tutorial_overlay.active:
+                self.tutorial_overlay.stop()
             self._saved_geometry = root.geometry()
             self._pre_sticky_context_visible = self._context_visible
             self.sidebar_frame.grid_remove()
@@ -1142,7 +1568,7 @@ class MainView(ctk.CTkFrame):
                 pass
             self.sidebar_frame.grid()
             self.sidebar_divider.grid()
-            self.editor_bar.grid_configure(padx=(28, 12), pady=(6, 0))
+            self.editor_bar.grid_configure(padx=(24, 12), pady=(6, 0))
             self.title.grid_configure(padx=(24, 28), pady=(4, 2))
             self.editor.grid_configure(padx=(24, 8), pady=(0, 12))
             self._set_context_visible(self._pre_sticky_context_visible)
@@ -1166,6 +1592,88 @@ class MainView(ctk.CTkFrame):
         elif logical >= NARROW_WIDTH and self._auto_collapsed:
             self._auto_collapsed = False
             self._set_context_visible(True)
+        if self.tutorial_overlay is not None and self.tutorial_overlay.active:
+            self.tutorial_overlay.reposition()
+
+    # -------------------------------------------------------------- tutorial
+    def _build_tutorial_steps(self) -> list[TutorialStep]:
+        return [
+            TutorialStep(
+                key="new_note",
+                title="New Note (Ctrl+N)",
+                description="Create a fresh Markdown note inside your currently selected folder.",
+                widget_getter=lambda: getattr(self, "new_note_button", None),
+            ),
+            TutorialStep(
+                key="new_folder",
+                title="New Folder (Ctrl+Shift+N)",
+                description="Organize your notes into nested folders and sub-folders.",
+                widget_getter=lambda: getattr(self, "new_folder_button", None),
+            ),
+            TutorialStep(
+                key="filter",
+                title="Search & File Filter (Ctrl+F)",
+                description="Search note titles and contents, or filter the sidebar tree by file type.",
+                widget_getter=lambda: getattr(self, "filter_button", None),
+            ),
+            TutorialStep(
+                key="navigation",
+                title="Navigate Back & Forward (Alt+Left / Right)",
+                description="Jump back and forth through the history of notes and [[wiki-links]] you open.",
+                widget_getter=lambda: getattr(self, "back_button", None),
+            ),
+            TutorialStep(
+                key="insert_image",
+                title="Upload Image or GIF (Ctrl+Shift+I)",
+                description="Insert images or animated GIFs from disk, or right-click any image in a note to copy it.",
+                widget_getter=lambda: getattr(self, "insert_image_button", None),
+            ),
+            TutorialStep(
+                key="reading_mode",
+                title="Reading Mode (Ctrl+R)",
+                description="Switch between live Markdown editing and a clean, distraction-free reading view.",
+                widget_getter=lambda: getattr(self, "reading_mode_button", None),
+            ),
+            TutorialStep(
+                key="graph_view",
+                title="Knowledge Graph (Ctrl+G)",
+                description="Explore how all your notes connect via [[wiki-links]] in an interactive force graph.",
+                widget_getter=lambda: getattr(self, "graph_button", None),
+            ),
+            TutorialStep(
+                key="sticky_pin",
+                title="Sticky Note & Pin on Top",
+                description="Shrink into a compact floating sticky note (Ctrl+Shift+S) or pin above other windows (Ctrl+Shift+P).",
+                widget_getter=lambda: getattr(self, "sticky_button", None),
+            ),
+            TutorialStep(
+                key="backlinks",
+                title="Backlinks Panel",
+                description="Toggle the right-hand panel to see every note that references the current note.",
+                widget_getter=lambda: getattr(self, "context_panel_button", None),
+            ),
+            TutorialStep(
+                key="footer_controls",
+                title="Settings, Theme, Export & Lock",
+                description="Customize appearance, switch Light/Dark mode, export backups as .zip, or lock your vault (Ctrl+L).",
+                widget_getter=lambda: getattr(self, "settings_button", None),
+            ),
+        ]
+
+    def start_tutorial(self) -> None:
+        """Launch the comic-cloud button walkthrough from step 1."""
+        if not self.vault or self.tutorial_overlay is None:
+            return
+        if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
+            self.settings_dialog.close()
+        if self.sticky_mode:
+            self.set_sticky_mode(False, announce=False)
+        if self.graph_visible:
+            self.set_graph_view(False)
+        self.tutorial_overlay.start(0)
+
+    def _on_tutorial_finished(self) -> None:
+        cf.set_preference("tutorial_completed", "1")
 
     def toggle_theme(self) -> None:
         self.change_theme("Light" if ctk.get_appearance_mode() == "Dark" else "Dark")
@@ -1199,7 +1707,7 @@ class MainView(ctk.CTkFrame):
 
         def section(text: str) -> None:
             ctk.CTkLabel(dialog.body, text=text, font=Fonts.section, text_color=Colors.text_faint,
-                         anchor="w").pack(fill="x", pady=(18, 6))
+                         anchor="w").pack(fill="x", pady=(12, 4))
 
         section("APPEARANCE")
         field_label(dialog.body, "Theme").pack(fill="x", pady=(0, 4))
@@ -1212,7 +1720,7 @@ class MainView(ctk.CTkFrame):
         color_theme.set(color_theme_label(cf.get_preference("color_theme", current_color_theme())))
         color_theme.pack(fill="x")
 
-        field_label(dialog.body, "Appearance").pack(fill="x", pady=(12, 4))
+        field_label(dialog.body, "Appearance").pack(fill="x", pady=(10, 4))
         theme = ctk.CTkSegmentedButton(
             dialog.body, values=["Light", "Dark", "System"], command=self.change_theme, height=32,
             corner_radius=Metrics.radius, font=Fonts.body, fg_color=Colors.sidebar,
@@ -1222,7 +1730,7 @@ class MainView(ctk.CTkFrame):
         saved_theme = cf.get_preference("theme", ctk.get_appearance_mode().lower()).capitalize()
         theme.set(saved_theme if saved_theme in {"Light", "Dark", "System"} else ctk.get_appearance_mode())
         theme.pack(fill="x")
-        field_label(dialog.body, "Editor font").pack(fill="x", pady=(12, 4))
+        field_label(dialog.body, "Editor font").pack(fill="x", pady=(10, 4))
         font = ctk.CTkOptionMenu(
             dialog.body, values=list(EDITOR_FONTS), command=self.change_editor_font, height=32,
             corner_radius=Metrics.radius, font=Fonts.body, dropdown_font=Fonts.body, fg_color=Colors.input_bg,
@@ -1244,6 +1752,13 @@ class MainView(ctk.CTkFrame):
             button = secondary_button(dialog.body, label, action, image=icon_image("import", 15), compound="left",
                                       anchor="w")
             button.pack(fill="x", pady=3)
+
+        section("HELP")
+        self.view_tutorial_button = secondary_button(
+            dialog.body, "View tutorial", self.start_tutorial,
+            image=icon_image("help", 15), compound="left", anchor="w",
+        )
+        self.view_tutorial_button.pack(fill="x", pady=3)
 
         section("UPDATES")
         update_status = ctk.CTkLabel(
@@ -1365,6 +1880,41 @@ class MainView(ctk.CTkFrame):
         dialog.present()
 
     # ---------------------------------------------------------------- import & export
+    def download_note(self, note_id: int, destination: Path | str | None = None) -> bool:
+        """Download a single note from an encrypted database vault to a file on disk."""
+        if not self.vault or not self.vault.is_encrypted:
+            return False
+        if note_id == self.note_id:
+            self.save()
+        note = self._note(note_id)
+        if not note:
+            self._reload()
+            note = self._note(note_id)
+            if not note:
+                return False
+        title = note.title or "Untitled"
+        default_name = f"{safe_filename(title)}.md"
+        if destination is None:
+            chosen = filedialog.asksaveasfilename(
+                parent=self.winfo_toplevel(),
+                title=f"Download “{title}”",
+                initialfile=default_name,
+                defaultextension=".md",
+                filetypes=[("Markdown", "*.md"), ("Text", "*.txt")],
+            )
+            if not chosen:
+                return False
+            dest_path = Path(chosen)
+        else:
+            dest_path = Path(destination)
+        try:
+            self.vault.export_note(note_id, dest_path)
+        except (OSError, ValueError) as error:
+            self.status.configure(text=f"Download failed: {error}", text_color=Colors.error)
+            return False
+        self.status.configure(text=f"Downloaded {dest_path.name}", text_color=Colors.text_faint)
+        return True
+
     def export_vault_zip(self, folder_id: int = 0) -> None:
         """Export the vault (or a folder subtree) as a unencrypted Markdown .zip archive."""
         if not self.vault:

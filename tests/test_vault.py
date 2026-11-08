@@ -692,6 +692,460 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 app.destroy()
                 cf.base_path = old_base
 
+    def test_open_existing_folder_reads_markdown_txt_ini_env_and_filters_in_sidebar(self) -> None:
+        import tempfile
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            existing_dir = Path(tmp) / "MyProjectNotes"
+            sub_dir = existing_dir / "config"
+            sub_dir.mkdir(parents=True)
+
+            (existing_dir / "README.md").write_text("# Project Readme\nHello world", encoding="utf-8")
+            (existing_dir / "todo.txt").write_text("Buy milk\nFix bug", encoding="utf-8")
+            (existing_dir / ".env").write_text("API_URL=https://example.com", encoding="utf-8")
+            (sub_dir / "settings.ini").write_text("[general]\nmode=fast", encoding="utf-8")
+            # Binary file should be ignored automatically
+            (existing_dir / "binary.bin").write_bytes(b"\x00\x01\x02\x03\xff")
+
+            vname, vpath = cf.open_existing_filesystem_vault(existing_dir)
+            self.assertEqual(vname, "MyProjectNotes")
+            self.assertEqual(vpath, existing_dir.resolve())
+
+            vault = Vault(vname)
+            try:
+                notes = {n.title: n for n in vault.notes()}
+                self.assertEqual(set(notes.keys()), {"README", "todo.txt", ".env", "settings.ini"})
+                self.assertEqual(notes["README"].extension, ".md")
+                self.assertEqual(notes["todo.txt"].extension, ".txt")
+                self.assertEqual(notes[".env"].extension, ".env")
+                self.assertEqual(notes["settings.ini"].extension, ".ini")
+
+                # Editing a non-md file preserves its extension on disk
+                txt_note = notes["todo.txt"]
+                vault.save_note(txt_note.id, "todo.txt", "Updated text", txt_note.folder_id)
+                self.assertEqual((existing_dir / "todo.txt").read_text(encoding="utf-8"), "Updated text")
+                self.assertFalse((existing_dir / "todo.txt.md").exists())
+            finally:
+                vault.close()
+
+            try:
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": vname, "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                # All 4 text files should be loaded
+                self.assertEqual(len(mv._all_notes), 4)
+
+                # Toggle sidebar filter bar and filter by .ini
+                mv.toggle_filter_bar()
+                self.assertTrue(mv._filter_visible)
+                mv.toggle_extension_filter(".ini")
+                filtered = mv._filtered_notes()
+                self.assertEqual([n.title for n in filtered], ["settings.ini"])
+                note_rows = [k for k in mv._rows if k[0] == "note"]
+                self.assertEqual(len(note_rows), 1)
+
+                # Filter via custom entry for .env and .txt
+                mv.clear_file_filters()
+                mv.filter_entry.insert(0, ".env, txt")
+                mv._on_filter_entry_change()
+                self.assertEqual({n.title for n in mv._filtered_notes()}, {".env", "todo.txt"})
+
+                # Clear filters restores all 4 files
+                mv.clear_file_filters()
+                self.assertEqual(len(mv._filtered_notes()), 4)
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_navigation_history_back_and_forward_across_notes_and_wikilinks(self) -> None:
+        import tempfile
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            vdir = Path(tmp) / "NavVault"
+            vdir.mkdir(parents=True)
+            (vdir / "NoteA.md").write_text("# A\nGo to [[NoteB]]", encoding="utf-8")
+            (vdir / "NoteB.md").write_text("# B\nGo to [[NoteC]]", encoding="utf-8")
+            (vdir / "NoteC.md").write_text("# C\nEnd of chain", encoding="utf-8")
+            (vdir / "NoteD.md").write_text("# D\nBranch note", encoding="utf-8")
+
+            vname, _ = cf.open_existing_filesystem_vault(vdir)
+
+            try:
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": vname, "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                notes_by_title = {n.title: n.id for n in mv._all_notes}
+                id_a = notes_by_title["NoteA"]
+                id_b = notes_by_title["NoteB"]
+                id_c = notes_by_title["NoteC"]
+                id_d = notes_by_title["NoteD"]
+
+                # Start at NoteA, then follow wikilinks to NoteB and NoteC
+                mv.open_note(id_a)
+                mv._open_wikilink_target("NoteB")
+                self.assertEqual(mv.note_id, id_b)
+                self.assertTrue(mv.can_go_back())
+                self.assertFalse(mv.can_go_forward())
+
+                mv._open_wikilink_target("NoteC")
+                self.assertEqual(mv.note_id, id_c)
+                self.assertTrue(mv.can_go_back())
+                self.assertFalse(mv.can_go_forward())
+
+                # Go back: NoteC -> NoteB -> NoteA
+                mv.navigate_back()
+                self.assertEqual(mv.note_id, id_b)
+                self.assertTrue(mv.can_go_back())
+                self.assertTrue(mv.can_go_forward())
+
+                mv.navigate_back()
+                self.assertEqual(mv.note_id, id_a)
+                self.assertTrue(mv.can_go_forward())
+
+                # Go forward: NoteA -> NoteB
+                mv.navigate_forward()
+                self.assertEqual(mv.note_id, id_b)
+
+                # Branching: opening NoteD from NoteB truncates forward history (NoteC)
+                mv.open_note(id_d)
+                self.assertEqual(mv.note_id, id_d)
+                self.assertTrue(mv.can_go_back())
+                self.assertFalse(mv.can_go_forward())
+
+                # Deleting NoteB prunes it from history so going back from NoteD lands on NoteA
+                mv._delete_note_now(id_b)
+                mv.navigate_back()
+                self.assertEqual(mv.note_id, id_a)
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_knowledge_graph_visualization_clusters_and_interactive_view(self) -> None:
+        import tempfile
+        from app.UI.graph_view import build_knowledge_graph, step_force_layout
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            vdir = Path(tmp) / "GraphVault"
+            vdir.mkdir(parents=True)
+            # Cluster 1: Hub -> Spoke1, Spoke2
+            (vdir / "Hub.md").write_text("# Hub\nLinks to [[Spoke1]] and [[Spoke2]]", encoding="utf-8")
+            (vdir / "Spoke1.md").write_text("# Spoke 1", encoding="utf-8")
+            (vdir / "Spoke2.md").write_text("# Spoke 2\nBack to [[Hub]]", encoding="utf-8")
+            # Cluster 2: Alpha <-> Beta
+            (vdir / "Alpha.md").write_text("See [Beta](Beta.md)", encoding="utf-8")
+            (vdir / "Beta.md").write_text("content", encoding="utf-8")
+            # Isolated orphan node
+            (vdir / "Orphan.md").write_text("Unconnected thought", encoding="utf-8")
+
+            vname, _ = cf.open_existing_filesystem_vault(vdir)
+            vault = Vault(vname)
+            try:
+                notes = vault.notes()
+                links = {n.id: {l.casefold() for l in Vault.links(n.content)} for n in notes}
+            finally:
+                vault.close()
+
+            nodes, edges = build_knowledge_graph(notes, links)
+            self.assertEqual(len(nodes), 6)
+            self.assertEqual(len(edges), 3)
+            by_title = {n.title: n for n in nodes.values()}
+            self.assertEqual(by_title["Hub"].degree, 2)
+            self.assertEqual(by_title["Orphan"].degree, 0)
+            self.assertEqual(by_title["Orphan"].cluster, -1)
+            # Hub, Spoke1, Spoke2 share cluster 0 (the largest cluster)
+            self.assertEqual(by_title["Hub"].cluster, 0)
+            self.assertEqual(by_title["Spoke1"].cluster, 0)
+            self.assertEqual(by_title["Spoke2"].cluster, 0)
+            # Alpha and Beta share cluster 1
+            self.assertEqual(by_title["Alpha"].cluster, 1)
+            self.assertEqual(by_title["Beta"].cluster, 1)
+
+            moved = step_force_layout(nodes, edges, temperature=0.8)
+            self.assertGreater(moved, 0.0)
+
+            try:
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": vname, "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                hub_id = next(n.id for n in mv._all_notes if n.title == "Hub")
+                spoke1_id = next(n.id for n in mv._all_notes if n.title == "Spoke1")
+                mv.open_note(hub_id)
+
+                # Toggle Knowledge Graph view open
+                mv.toggle_graph_view()
+                app.update_idletasks()
+                self.assertTrue(mv.graph_visible)
+                gv = mv.graph_view
+                self.assertEqual(len(gv.nodes), 6)
+                self.assertEqual(len(gv.edges), 3)
+
+                # Hide orphans -> Orphan is excluded
+                gv.toggle_orphans()
+                sub_nodes, _ = gv._visible_subgraph()
+                self.assertEqual(len(sub_nodes), 5)
+                gv.toggle_orphans()
+
+                # Local graph around Hub -> only Hub, Spoke1, Spoke2
+                gv.toggle_local_graph()
+                sub_nodes, _ = gv._visible_subgraph()
+                self.assertEqual({n.title for n in sub_nodes.values()}, {"Hub", "Spoke1", "Spoke2"})
+                gv.toggle_local_graph()
+
+                # Clicking a node in the graph opens that note and closes the graph overlay
+                mv._open_note_from_graph(spoke1_id)
+                self.assertFalse(mv.graph_visible)
+                self.assertEqual(mv.note_id, spoke1_id)
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_copy_uploaded_image_and_gif_in_note_to_clipboard(self) -> None:
+        import io
+        import tkinter as tk
+        import customtkinter as ctk
+        from PIL import Image
+        from app.UI.markdown_editor import (
+            MarkdownEditorController,
+            copy_image_to_clipboard,
+            grab_clipboard_images,
+        )
+
+        # 1. Direct round-trip of PNG and animated GIF through copy_image_to_clipboard -> grab_clipboard_images
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (32, 24), (20, 140, 240, 255)).save(png_buf, format="PNG")
+        png_bytes = png_buf.getvalue()
+        self.assertTrue(copy_image_to_clipboard(png_bytes, "chart"))
+        grabbed_png = grab_clipboard_images()
+        self.assertGreaterEqual(len(grabbed_png), 1)
+        self.assertEqual(grabbed_png[0][1], ".png")
+
+        gif_buf = io.BytesIO()
+        f1 = Image.new("RGBA", (28, 28), (255, 0, 0, 255))
+        f2 = Image.new("RGBA", (28, 28), (0, 255, 0, 255))
+        f1.save(gif_buf, format="GIF", save_all=True, append_images=[f2], duration=80, loop=0)
+        gif_bytes = gif_buf.getvalue()
+        self.assertTrue(copy_image_to_clipboard(gif_bytes, "anim"))
+        grabbed_gif = grab_clipboard_images()
+        self.assertEqual(grabbed_gif[0][0], gif_bytes)
+        self.assertEqual(grabbed_gif[0][1], ".gif")
+
+        # 2. Editor controller right-click / selection copy on uploaded image
+        root = self._create_gui_or_skip(tk.Tk)
+        try:
+            store: dict[str, bytes] = {"assets/diagram.png": png_bytes}
+            copied_targets: list[str] = []
+            right_clicked_targets: list[str] = []
+
+            textbox = ctk.CTkTextbox(root, width=600, height=400)
+            ctrl = MarkdownEditorController(
+                textbox,
+                on_open_wikilink=lambda _t: None,
+                on_modified=lambda: None,
+                resolve_image=lambda target: store.get(target),
+                on_paste_image=lambda raw, ext, hint: f"assets/{hint}{ext}",
+                on_image_context_menu=lambda _e, target: right_clicked_targets.append(target),
+                on_copy_image=lambda target: copied_targets.append(target),
+            )
+            w = ctrl.widget
+            w.insert("1.0", "![diagram](assets/diagram.png)\nSecond line")
+            w.mark_set("insert", "2.0")
+            ctrl.render()
+
+            # Embedded image widget is created on line 1 with _md_image_target set
+            self.assertEqual(len(ctrl._embedded_widgets), 1)
+            img_lbl = ctrl._embedded_widgets[0]
+            self.assertEqual(getattr(img_lbl, "_md_image_target", None), "assets/diagram.png")
+
+            # Right-clicking the embedded image triggers the context menu callback with its target
+            ctrl._on_media_right_click(None, "assets/diagram.png")
+            self.assertEqual(right_clicked_targets, ["assets/diagram.png"])
+
+            # Copying when caret is on the image line or when image markdown is selected copies the image
+            w.mark_set("insert", "1.5")
+            self.assertEqual(ctrl.selected_or_active_image_target(), "assets/diagram.png")
+            self.assertTrue(ctrl.copy_image())
+            self.assertEqual(copied_targets, ["assets/diagram.png"])
+        finally:
+            root.destroy()
+
+    def test_download_single_note_in_database_vault(self) -> None:
+        import tempfile
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                cf.update_config("EncVault")
+                self.assertTrue(cf.create_db("secret-pw", "EncVault"))
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": "EncVault", "password": "secret-pw"})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+                self.assertTrue(mv.vault.is_encrypted)
+
+                nid = mv.vault.create_note("Design Spec", "# Confidential Spec\nBody text")
+                mv._reload()
+                mv.refresh_tree()
+
+                dest_file = Path(tmp) / "DownloadedSpec.md"
+                self.assertTrue(mv.download_note(nid, destination=dest_file))
+                self.assertTrue(dest_file.is_file())
+                self.assertEqual(dest_file.read_text(encoding="utf-8"), "# Confidential Spec\nBody text")
+                self.assertIn("Downloaded DownloadedSpec.md", mv.status.cget("text"))
+            finally:
+                if "MainView" in getattr(app, "frames", {}):
+                    app.frames["MainView"].lock(navigate=False)
+                app.destroy()
+                gc.collect()
+                cf.base_path = old_base
+
+    def test_comic_cloud_tutorial_for_newly_logged_in_users(self) -> None:
+        import tempfile
+        from app.UI.tutorial import render_comic_cloud_image
+        from main import MainApp
+
+        # Verify the comic cloud image renderer produces a valid RGBA image
+        cloud_img = render_comic_cloud_image(
+            width=380,
+            height=220,
+            box=(22, 48, 358, 200),
+            tip=(60, 12),
+            bg_fill="#161618",
+            cloud_fill="#1E1E22",
+            border_color="#6366F1",
+            sidebar_split_x=240,
+            sidebar_fill="#121214",
+            divider_fill="#2A2A30",
+        )
+        self.assertEqual(cloud_img.size, (380, 220))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                cf.create_filesystem_vault("TourVault", parent_dir=Path(tmp) / "TourRoot")
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                # First login: tutorial_completed is not set, so tutorial starts automatically
+                self.assertEqual(cf.get_preference("tutorial_completed", ""), "")
+                app.show_frame("MainView", context={"vault_name": "TourVault", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                tour = mv.tutorial_overlay
+                self.assertIsNotNone(tour)
+                self.assertTrue(tour.active)
+                self.assertEqual(tour.current_index, 0)
+                self.assertEqual(tour.steps[0].key, "new_note")
+                self.assertIn("1 /", tour.step_badge.cget("text"))
+                self.assertEqual(tour.next_button.cget("text"), "Next →")
+                self.assertGreaterEqual(
+                    tour.content_frame.winfo_height(),
+                    tour.btn_row.winfo_y() + tour.btn_row.winfo_height(),
+                )
+                self.assertGreaterEqual(
+                    tour.content_frame.winfo_width(),
+                    tour.desc_label.winfo_x() + tour.desc_label.winfo_reqwidth(),
+                )
+
+                # Step forward and backward through the comic clouds
+                tour.next_step()
+                self.assertEqual(tour.current_index, 1)
+                self.assertEqual(tour.steps[1].key, "new_folder")
+                tour.prev_step()
+                self.assertEqual(tour.current_index, 0)
+
+                # Advance through all remaining steps to finish
+                while tour.active:
+                    tour.next_step()
+                self.assertFalse(tour.active)
+                self.assertEqual(cf.get_preference("tutorial_completed", ""), "1")
+
+                # Re-opening the vault after completing the tutorial does not auto-launch it again
+                mv.lock(navigate=True)
+                app.show_frame("MainView", context={"vault_name": "TourVault", "password": ""})
+                app.update_idletasks()
+                self.assertFalse(mv.tutorial_overlay.active)
+
+                # Clicking "View tutorial" inside Settings closes Settings and launches the tutorial
+                mv.show_settings()
+                self.assertEqual(mv.view_tutorial_button.cget("text"), "View tutorial")
+                mv.view_tutorial_button.invoke()
+                self.assertFalse(mv.settings_dialog.winfo_exists())
+                self.assertTrue(mv.tutorial_overlay.active)
+                mv.tutorial_overlay.finish()
+                self.assertFalse(mv.tutorial_overlay.active)
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_auto_fetch_github_release_and_prompt_user_to_update(self) -> None:
+        from app.core.updater import ReleaseInfo
+        from main import MainApp
+
+        app = self._create_gui_or_skip(MainApp)
+        try:
+            release = ReleaseInfo(
+                version="9.9.9",
+                tag_name="v9.9.9",
+                html_url="https://github.com/niranjan-op/Notes/releases/tag/v9.9.9",
+                installer_url="https://github.com/niranjan-op/Notes/releases/download/v9.9.9/SecureNotes-Setup-9.9.9-x64.exe",
+                installer_name="SecureNotes-Setup-9.9.9-x64.exe",
+                installer_size=1024,
+            )
+            app._on_auto_update_found(release)
+            self.assertIsNotNone(app.update_dialog)
+            self.assertTrue(app.update_dialog.winfo_exists())
+            self.assertEqual(app._prompted_release_version, "9.9.9")
+            self.assertIn(
+                app.update_dialog.update_btn.cget("text"),
+                {"Update & Restart", "Download v9.9.9…"},
+            )
+            self.assertEqual(app.update_dialog.later_btn.cget("text"), "Later")
+
+            # Dismissing via "Later" closes the dialog and prevents duplicate prompts for the same version
+            app.update_dialog.later_btn.invoke()
+            self.assertFalse(app.update_dialog.winfo_exists())
+            app._on_auto_update_found(release)
+            self.assertFalse(app.update_dialog.winfo_exists())
+        finally:
+            app.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

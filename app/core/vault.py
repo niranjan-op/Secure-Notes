@@ -25,6 +25,43 @@ _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_FILENAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
                        *(f"LPT{i}" for i in range(1, 10))}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+BINARY_EXTENSIONS = {
+    *IMAGE_EXTENSIONS,
+    ".pdf", ".zip", ".tar", ".gz", ".7z", ".rar", ".bz2", ".xz",
+    ".exe", ".dll", ".so", ".dylib", ".pyd", ".pyc", ".pyo", ".o", ".obj", ".lib", ".a",
+    ".db", ".sqlite", ".sqlite3", ".wal", ".shm",
+    ".mp3", ".mp4", ".wav", ".ogg", ".flac", ".avi", ".mov", ".mkv", ".webm",
+    ".ttf", ".otf", ".woff", ".woff2", ".eot", ".ico", ".icns",
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+}
+_MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
+
+
+def read_text_file(path: Path) -> str | None:
+    """Return text content if ``path`` is a readable text file, or ``None`` if binary/unreadable."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size > _MAX_TEXT_FILE_BYTES:
+        return None
+    if path.suffix.lower() in BINARY_EXTENSIONS:
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in raw[:8192]:
+        return None
+    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            if "\x00" in text:
+                continue
+            return text
+        except UnicodeDecodeError:
+            continue
+    return None
 
 
 def _normalize_asset_key(target: str) -> str:
@@ -60,6 +97,7 @@ class Note:
     is_markdown: bool
     created_at: str
     updated_at: str
+    extension: str = ".md"
 
 
 @dataclass(frozen=True)
@@ -71,7 +109,24 @@ class FolderItem:
     updated_at: str = ""
 
 
-_IGNORED_FS_DIRS = {".git", ".obsidian", ".trash", "assets", "__pycache__"}
+_IGNORED_FS_DIRS = {".git", ".obsidian", ".trash", "assets", "__pycache__", "node_modules", ".venv", "venv"}
+_MARKDOWN_EXTENSIONS = {".md", ".markdown"}
+
+
+def _entry_extension(entry: Path) -> str:
+    """Return the normalized lowercase extension for ``entry`` (including dotfiles like ``.env``)."""
+    if entry.suffix:
+        return entry.suffix.lower()
+    if entry.name.startswith(".") and len(entry.name) > 1:
+        return entry.name.lower()
+    return ""
+
+
+def _entry_title(entry: Path) -> str:
+    ext = _entry_extension(entry)
+    if ext in _MARKDOWN_EXTENSIONS:
+        return entry.stem
+    return entry.name
 
 
 class DuplicateNameError(ValueError):
@@ -156,10 +211,8 @@ class Vault:
             except OSError:
                 return
             for entry in entries:
-                if entry.name.startswith("."):
-                    continue
                 if entry.is_dir():
-                    if parent_id == 0 and entry.name.casefold() in _IGNORED_FS_DIRS:
+                    if entry.name.startswith(".") or entry.name.casefold() in _IGNORED_FS_DIRS:
                         continue
                     fid = self._assign_folder_id(entry)
                     active_fids[fid] = entry
@@ -170,16 +223,22 @@ class Vault:
                         cts = uts = ""
                     folders_out.append(FolderItem(fid, entry.name, parent_id, cts, uts))
                     walk_dir(entry, fid)
-                elif entry.is_file() and entry.suffix.lower() in {".md", ".markdown"}:
+                elif entry.is_file():
+                    if entry.name.casefold() in {".ds_store", "thumbs.db", "desktop.ini"}:
+                        continue
+                    content = read_text_file(entry)
+                    if content is None:
+                        continue
                     nid = self._assign_note_id(entry)
                     active_nids[nid] = entry
                     try:
-                        content = entry.read_text(encoding="utf-8")
                         st = entry.stat()
                         cts, uts = self._fmt_ts(st.st_ctime), self._fmt_ts(st.st_mtime)
-                    except (OSError, UnicodeDecodeError):
-                        continue
-                    notes_out.append(Note(nid, parent_id, entry.stem, content, True, cts, uts))
+                    except OSError:
+                        cts = uts = ""
+                    ext = _entry_extension(entry)
+                    title = _entry_title(entry)
+                    notes_out.append(Note(nid, parent_id, title, content, True, cts, uts, ext))
 
         walk_dir(root, 0)
         self._fs_folder_paths = active_fids
@@ -355,14 +414,30 @@ class Vault:
             old_path = self._fs_note_paths.get(note_id)
             folder_dir = self._fs_folder_paths.get(folder_id, self.root_dir)
             os.makedirs(folder_dir, exist_ok=True)
-            base_stem = safe_filename(title)
-            desired = folder_dir / f"{base_stem}.md"
+            old_ext = _entry_extension(old_path) if old_path is not None else ".md"
+            is_md = old_ext in _MARKDOWN_EXTENSIONS or not old_ext
+            if is_md:
+                ext_suffix = old_ext if old_ext in _MARKDOWN_EXTENSIONS else ".md"
+                base_stem = safe_filename(title)
+                desired = folder_dir / f"{base_stem}{ext_suffix}"
+            else:
+                cleaned = safe_filename(title)
+                if old_path is not None and old_path.name.startswith(".") and not old_path.suffix:
+                    if not cleaned.startswith("."):
+                        cleaned = f".{cleaned}"
+                    base_stem, ext_suffix = cleaned, ""
+                else:
+                    if not cleaned.lower().endswith(old_ext):
+                        cleaned = f"{cleaned}{old_ext}"
+                    p = Path(cleaned)
+                    base_stem, ext_suffix = p.stem or cleaned, p.suffix
+                desired = folder_dir / f"{base_stem}{ext_suffix}"
             if old_path is not None and old_path.exists():
                 same_file = desired.resolve() == old_path.resolve()
                 if not same_file and desired.exists():
                     n = 2
                     while desired.exists() and desired.resolve() != old_path.resolve():
-                        desired = folder_dir / f"{base_stem} ({n}).md"
+                        desired = folder_dir / f"{base_stem} ({n}){ext_suffix}"
                         n += 1
                 if same_file and old_path.name != desired.name:
                     old_path = old_path.rename(desired)
@@ -380,7 +455,7 @@ class Vault:
             elif desired.exists():
                 n = 2
                 while desired.exists():
-                    desired = folder_dir / f"{base_stem} ({n}).md"
+                    desired = folder_dir / f"{base_stem} ({n}){ext_suffix}"
                     n += 1
             desired.write_text(content, encoding="utf-8")
             self._fs_note_ids[self._rel_key(desired)] = note_id
@@ -490,7 +565,15 @@ class Vault:
                     for folder in sorted(children.get(current, []), key=lambda item: item.name.casefold()):
                         write_folder(folder.id, f"{path}/{_unique(safe_filename(folder.name), used)}")
                     for note in sorted(notes_by_folder.get(current, []), key=lambda item: item.title.casefold()):
-                        name = _unique(safe_filename(note.title), used, ".md")
+                        ext = note.extension if note.extension in _MARKDOWN_EXTENSIONS else ""
+                        if ext:
+                            name = _unique(safe_filename(note.title), used, ".md")
+                        else:
+                            raw_title = safe_filename(note.title)
+                            p = Path(raw_title)
+                            stem = p.stem if p.suffix else raw_title
+                            suffix = p.suffix if p.suffix else ""
+                            name = _unique(stem, used, suffix)
                         archive.writestr(f"{path}/{name}", note.content.encode("utf-8"))
                         exported += 1
 
@@ -503,6 +586,22 @@ class Vault:
             if temporary.exists():
                 temporary.unlink()
         return exported
+
+    def export_note(self, note_id: int, destination: Path) -> Path:
+        """Write a single note's content to ``destination`` on disk."""
+        destination = Path(destination)
+        note = next((item for item in self.notes() if item.id == note_id), None)
+        if note is None:
+            raise ValueError("That note no longer exists.")
+        os.makedirs(destination.parent, exist_ok=True)
+        temporary = destination.with_name(destination.name + ".partial")
+        try:
+            temporary.write_text(note.content, encoding="utf-8")
+            os.replace(temporary, destination)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return destination
 
     def merge_database(self, source_path: Path, password: str) -> tuple[int, int]:
         """Merge a compatible Secure Notes SQLCipher database without modifying it.

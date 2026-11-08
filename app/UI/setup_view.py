@@ -20,6 +20,7 @@ class SetupView(ctk.CTkFrame):
         self.controller = controller
         self._warning_job = None
         self._parent_dir: Path = cf.default_filesystem_root()
+        self._use_existing_dir: bool = False
         self._build()
 
     def _build(self) -> None:
@@ -92,13 +93,31 @@ class SetupView(ctk.CTkFrame):
 
         # 2. Local folder (Obsidian-style Windows filesystem) fields
         self.filesystem_frame = ctk.CTkFrame(self.mode_body, fg_color="transparent")
-        field_label(self.filesystem_frame, "Parent folder").pack(fill="x", pady=(12, 4))
+        field_label(self.filesystem_frame, "Folder location").pack(fill="x", pady=(12, 4))
         loc_row = ctk.CTkFrame(self.filesystem_frame, fg_color="transparent")
         loc_row.pack(fill="x")
         self.location_entry = text_entry(loc_row, "")
         self.location_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.location_entry.configure(state="readonly")
         secondary_button(loc_row, "Browse…", self.browse_location, width=88).pack(side="right")
+
+        self.use_existing_var = ctk.BooleanVar(value=False)
+        self.use_existing_cb = ctk.CTkCheckBox(
+            self.filesystem_frame,
+            text="Use selected folder directly (read existing files inside it)",
+            variable=self.use_existing_var,
+            command=self._on_use_existing_toggle,
+            font=Fonts.small,
+            text_color=Colors.text_sub,
+            fg_color=Colors.primary,
+            hover_color=Colors.primary_hover,
+            border_color=Colors.border,
+            checkmark_color=Colors.on_primary,
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=4,
+        )
+        self.use_existing_cb.pack(fill="x", pady=(8, 0))
 
         self.path_preview = ctk.CTkLabel(
             self.filesystem_frame,
@@ -127,6 +146,12 @@ class SetupView(ctk.CTkFrame):
         else:
             self.password.focus()
 
+    def _on_use_existing_toggle(self) -> None:
+        self._use_existing_dir = bool(self.use_existing_var.get())
+        if self._use_existing_dir and not self.vault_name_entry.get().strip() and self._parent_dir.name:
+            self.vault_name_entry.insert(0, self._parent_dir.name)
+        self._update_path_preview()
+
     def _set_location_text(self, path: Path) -> None:
         self._parent_dir = path
         self.location_entry.configure(state="normal")
@@ -136,8 +161,11 @@ class SetupView(ctk.CTkFrame):
         self._update_path_preview()
 
     def _update_path_preview(self, _event=None) -> None:
-        raw_name = self.vault_name_entry.get().strip() or "<vault-name>"
-        target = self._parent_dir / raw_name
+        if self._use_existing_dir:
+            target = self._parent_dir
+        else:
+            raw_name = self.vault_name_entry.get().strip() or "<vault-name>"
+            target = self._parent_dir / raw_name
         self.path_preview.configure(text=f"Vault folder: {target}")
 
     def _on_mode_change(self, mode: str) -> None:
@@ -146,7 +174,7 @@ class SetupView(ctk.CTkFrame):
             self.encrypted_frame.pack_forget()
             self.filesystem_frame.pack(fill="x")
             self.mode_hint.configure(
-                text="Notes and images are saved directly as Markdown (.md) files and folders in Windows Explorer, just like Obsidian."
+                text="Notes and text files (.md, .txt, .ini, .env, etc.) are read and saved directly in Windows Explorer."
             )
             self._update_path_preview()
         else:
@@ -160,17 +188,32 @@ class SetupView(ctk.CTkFrame):
         initial = str(self._parent_dir if self._parent_dir.exists() else Path.home())
         chosen = filedialog.askdirectory(
             parent=self.winfo_toplevel(),
-            title="Choose parent folder for your vault",
+            title="Choose folder for your vault",
             initialdir=initial,
         )
         if chosen:
-            self._set_location_text(Path(chosen))
+            chosen_path = Path(chosen)
+            # If the user picked an existing non-empty folder, automatically offer using it directly
+            try:
+                has_files = chosen_path.is_dir() and any(
+                    p.is_file() for p in chosen_path.iterdir() if not p.name.startswith(".")
+                )
+            except OSError:
+                has_files = False
+            if has_files:
+                self.use_existing_var.set(True)
+                self._use_existing_dir = True
+                if not self.vault_name_entry.get().strip() and chosen_path.name:
+                    self.vault_name_entry.insert(0, chosen_path.name)
+            self._set_location_text(chosen_path)
 
     def update_view(self, context=None) -> None:
         self.vault_name_entry.delete(0, "end")
         self.password.clear()
         self.confirm.clear()
         self.warning_label.configure(text="")
+        self.use_existing_var.set(False)
+        self._use_existing_dir = False
         self._set_location_text(cf.default_filesystem_root())
         self.storage_mode.set(MODE_ENCRYPTED)
         self._on_mode_change(MODE_ENCRYPTED)
@@ -195,12 +238,18 @@ class SetupView(ctk.CTkFrame):
 
         mode = self.storage_mode.get()
         if mode == MODE_FILESYSTEM:
-            path_problem = cf.validate_filesystem_vault_path(name, parent_dir=self._parent_dir)
+            target_dir = self._parent_dir if self._use_existing_dir else None
+            parent_dir = None if self._use_existing_dir else self._parent_dir
+            path_problem = cf.validate_filesystem_vault_path(
+                name, parent_dir=parent_dir, target_dir=target_dir, allow_existing=True
+            )
             if path_problem:
                 self.show_warning(path_problem)
                 return
             try:
-                cf.create_filesystem_vault(name, parent_dir=self._parent_dir)
+                cf.create_filesystem_vault(
+                    name, parent_dir=parent_dir, target_dir=target_dir, allow_existing=True
+                )
             except (FileExistsError, OSError, ValueError) as exc:
                 self.show_warning(str(exc) or "The vault folder could not be created.")
                 return

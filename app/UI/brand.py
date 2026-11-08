@@ -16,7 +16,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 APP_NAME = "Secure Notes"
-APP_VERSION = "1.5.0"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
+APP_VERSION = "1.5.1"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
 APP_USER_MODEL_ID = "SecureNotes.Desktop.App"
 
 _GRID = 24
@@ -47,6 +47,26 @@ _TONES = dict(_DEFAULT_TONES)
 _mono_active = False
 _icon_registry: list[tuple[ctk.CTkImage, str, str]] = []
 _logo_registry: list[ctk.CTkImage] = []
+_last_tk_root_id: int | None = None
+
+
+def _ensure_tk_session() -> None:
+    """Clear cached PhotoImages if the underlying Tk interpreter was destroyed and recreated."""
+    global _last_tk_root_id
+    import tkinter as tk
+    root = getattr(tk, "_default_root", None)
+    root_id = id(root.tk) if root is not None and hasattr(root, "tk") else None
+    if root_id is not None and _last_tk_root_id is not None and root_id != _last_tk_root_id:
+        for img, _, _ in _icon_registry:
+            img._scaled_light_photo_images.clear()
+            img._scaled_dark_photo_images.clear()
+            img._configure_callback_list.clear()
+        for logo in _logo_registry:
+            logo._scaled_light_photo_images.clear()
+            logo._scaled_dark_photo_images.clear()
+            logo._configure_callback_list.clear()
+    if root_id is not None:
+        _last_tk_root_id = root_id
 
 
 def asset_path(name: str) -> Path:
@@ -83,9 +103,14 @@ def _brand_logos() -> tuple[Image.Image, Image.Image, Image.Image]:
     return default_img, mono_light, mono_dark
 
 
-@lru_cache(maxsize=16)
 def logo_image(size: int) -> ctk.CTkImage:
     """Return the Secure Notes brand mark scaled for CustomTkinter."""
+    _ensure_tk_session()
+    return _cached_logo_image(size)
+
+
+@lru_cache(maxsize=16)
+def _cached_logo_image(size: int) -> ctk.CTkImage:
     default_img, mono_light, mono_dark = _brand_logos()
     img = ctk.CTkImage(
         light_image=mono_light if _mono_active else default_img,
@@ -214,6 +239,9 @@ def _draw(name: str, color: str) -> Image.Image:
     elif name == "arrow_left":
         pen.line((19, 12), (5, 12))
         pen.line((11, 6), (5, 12), (11, 18))
+    elif name == "arrow_right":
+        pen.line((5, 12), (19, 12))
+        pen.line((13, 6), (19, 12), (13, 18))
     elif name == "panel_right":
         pen.rect(3, 4, 21, 20, radius=2.5)
         pen.line((15, 4.5), (15, 19.5))
@@ -248,17 +276,36 @@ def _draw(name: str, color: str) -> Image.Image:
         pen.line((9, 4), (15, 4))
         pen.line((10, 4), (9.5, 10), (6.5, 13), (17.5, 13), (14.5, 10), (14, 4))
         pen.line((12, 13), (12, 20.5))
+    elif name == "filter":
+        pen.line((3.5, 5), (20.5, 5), (14, 12.5), (14, 19.5), (10, 17.5), (10, 12.5), closed=True)
+    elif name == "graph":
+        pen.line((6, 17), (12, 7))
+        pen.line((12, 7), (18, 15))
+        pen.line((6, 17), (18, 15))
+        pen.circle(12, 7, 2.3, fill=True)
+        pen.circle(6, 17, 2.3, fill=True)
+        pen.circle(18, 15, 2.3, fill=True)
     elif name == "close":
         pen.line((6, 6), (18, 18))
         pen.line((18, 6), (6, 18))
+    elif name == "help":
+        pen.circle(12, 12, 9)
+        pen.arc(9.2, 7.2, 14.8, 12.2, 190, 45)
+        pen.line((14.6, 10.2), (12, 12.6), (12, 14.0))
+        pen.circle(12, 17.0, 0.9, fill=True)
     else:
         raise ValueError(f"Unknown icon: {name}")
     return pen.result()
 
 
-@lru_cache(maxsize=256)
 def icon_image(name: str, size: int = 18, tone: str = "muted") -> ctk.CTkImage:
     """Return a cached, theme-aware line icon."""
+    _ensure_tk_session()
+    return _cached_icon_image(name, size, tone)
+
+
+@lru_cache(maxsize=256)
+def _cached_icon_image(name: str, size: int = 18, tone: str = "muted") -> ctk.CTkImage:
     light, dark = _TONES[tone]
     img = ctk.CTkImage(light_image=_draw(name, light), dark_image=_draw(name, dark), size=(size, size))
     _icon_registry.append((img, name, tone))

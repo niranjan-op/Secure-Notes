@@ -1,10 +1,13 @@
 """Vault picker: open, create or delete local vaults."""
 
+from pathlib import Path
+from tkinter import filedialog
+
 import customtkinter as ctk
 
 import app.core.config as cf
 from .brand import APP_NAME, APP_VERSION, icon_image, logo_image
-from .components import Tooltip, confirm, icon_button, primary_button
+from .components import Tooltip, confirm, icon_button, primary_button, secondary_button
 from .styles import Colors, Fonts, Metrics
 
 
@@ -40,6 +43,15 @@ class WelcomeView(ctk.CTkFrame):
 
         primary_button(column, "Create new vault", lambda: self.controller.show_frame("SetupView"),
                        width=380, height=38).pack(fill="x", pady=(16, 0))
+        secondary_button(
+            column,
+            "Open existing folder…",
+            self.open_existing_folder,
+            width=380,
+            height=38,
+            image=icon_image("folder", 16),
+            compound="left",
+        ).pack(fill="x", pady=(8, 0))
 
         self.status = ctk.CTkLabel(column, text="", font=Fonts.small, text_color=Colors.error, wraplength=360)
         self.status.pack(pady=(10, 0))
@@ -148,6 +160,23 @@ class WelcomeView(ctk.CTkFrame):
             return
         self.status.configure(text="")
         self.refresh_vault_list()
+
+    def open_existing_folder(self) -> None:
+        initial = str(cf.default_filesystem_root() if cf.default_filesystem_root().exists() else Path.home())
+        chosen = filedialog.askdirectory(
+            parent=self.winfo_toplevel(),
+            title="Open existing folder as vault",
+            initialdir=initial,
+        )
+        if not chosen:
+            return
+        try:
+            vault_name, _ = cf.open_existing_filesystem_vault(Path(chosen))
+        except (FileExistsError, OSError, ValueError) as exc:
+            self.status.configure(text=str(exc) or "Could not open that folder as a vault.")
+            return
+        self.status.configure(text="")
+        self.controller.show_frame("MainView", context={"vault_name": vault_name, "password": ""})
 
     def _toggle_theme(self) -> None:
         mode = "light" if ctk.get_appearance_mode() == "Dark" else "dark"

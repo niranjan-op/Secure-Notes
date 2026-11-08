@@ -235,16 +235,25 @@ def delete_vault(name: str) -> None:
         config.write(f)
 
 
-def validate_filesystem_vault_path(name: str, parent_dir: str | Path | None = None) -> str | None:
-    """Return a user-facing problem if the target folder conflicts with an existing vault or is non-empty."""
+def validate_filesystem_vault_path(
+    name: str,
+    parent_dir: str | Path | None = None,
+    target_dir: str | Path | None = None,
+    allow_existing: bool = True,
+) -> str | None:
+    """Return a user-facing problem if the target folder conflicts with an existing vault."""
     problem = validate_vault_name(name)
     if problem:
         return problem
     default_root = default_filesystem_root().resolve()
-    parent = Path(parent_dir).expanduser().resolve() if parent_dir is not None else default_root
-    target = (parent / name).resolve()
-    if target.parent != parent:
-        return "Invalid vault name."
+    if target_dir is not None:
+        target = Path(target_dir).expanduser().resolve()
+        parent = target.parent
+    else:
+        parent = Path(parent_dir).expanduser().resolve() if parent_dir is not None else default_root
+        target = (parent / name).resolve()
+        if target.parent != parent:
+            return "Invalid vault name."
 
     existing_vaults, _ = read_config() if search_config() else ([], "")
     for v in existing_vaults:
@@ -257,30 +266,74 @@ def validate_filesystem_vault_path(name: str, parent_dir: str | Path | None = No
             return f"Cannot create a vault inside existing vault “{v}”."
         if existing_dir.is_relative_to(target):
             return f"That folder already contains existing vault “{v}”."
-        if parent_dir is not None and parent != default_root and is_filesystem_vault(v) and existing_dir.parent == parent:
+        if (
+            target_dir is None
+            and parent_dir is not None
+            and parent != default_root
+            and is_filesystem_vault(v)
+            and existing_dir.parent == parent
+        ):
             return f"That folder already contains vault “{v}”. Choose a unique folder for each vault."
 
-    if target.exists() and any(target.iterdir()):
+    if not allow_existing and target.exists() and any(target.iterdir()):
         return "That folder already exists and is not empty."
     return None
 
 
-def create_filesystem_vault(name: str, parent_dir: str | Path | None = None) -> Path:
-    """Create an Obsidian-style Windows directory vault on disk and register it in config."""
+def create_filesystem_vault(
+    name: str,
+    parent_dir: str | Path | None = None,
+    target_dir: str | Path | None = None,
+    allow_existing: bool = False,
+) -> Path:
+    """Create or open an Obsidian-style Windows directory vault on disk and register it in config."""
     problem = validate_vault_name(name)
     if problem:
         raise ValueError(problem)
     default_root = default_filesystem_root().resolve()
-    parent = Path(parent_dir).expanduser().resolve() if parent_dir is not None else default_root
-    target = (parent / name).resolve()
-    if target.parent != parent:
-        raise ValueError("Invalid vault name.")
-    path_problem = validate_filesystem_vault_path(name, parent_dir)
+    if target_dir is not None:
+        target = Path(target_dir).expanduser().resolve()
+    else:
+        parent = Path(parent_dir).expanduser().resolve() if parent_dir is not None else default_root
+        target = (parent / name).resolve()
+        if target.parent != parent:
+            raise ValueError("Invalid vault name.")
+    path_problem = validate_filesystem_vault_path(
+        name, parent_dir=parent_dir, target_dir=target_dir, allow_existing=allow_existing
+    )
     if path_problem:
         raise FileExistsError(path_problem)
     os.makedirs(target / "assets", exist_ok=True)
     update_config(name, mode="filesystem", custom_path=target)
     return target
+
+
+def open_existing_filesystem_vault(folder_path: str | Path, name: str | None = None) -> tuple[str, Path]:
+    """Register an existing directory on disk as a local-folder vault and return ``(vault_name, path)``."""
+    target = Path(folder_path).expanduser().resolve()
+    if not target.is_dir():
+        raise ValueError("Choose an existing folder on disk.")
+    existing_vaults, _ = read_config() if search_config() else ([], "")
+    for v in existing_vaults:
+        if is_filesystem_vault(v) and get_vault_dir(v).resolve() == target:
+            update_config(v)
+            return v, target
+    raw_name = (name or target.name or "Vault").strip()
+    problem = validate_vault_name(raw_name)
+    if problem:
+        raise ValueError(problem)
+    used_names = {v.casefold() for v in existing_vaults}
+    candidate = raw_name
+    suffix = 2
+    while candidate.casefold() in used_names:
+        candidate = f"{raw_name} ({suffix})"
+        suffix += 1
+    path_problem = validate_filesystem_vault_path(candidate, target_dir=target, allow_existing=True)
+    if path_problem:
+        raise FileExistsError(path_problem)
+    os.makedirs(target / "assets", exist_ok=True)
+    update_config(candidate, mode="filesystem", custom_path=target)
+    return candidate, target
 
 
 def get_preference(key: str, default: str = "") -> str:

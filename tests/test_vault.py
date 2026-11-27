@@ -379,6 +379,143 @@ class ThemeTests(unittest.TestCase):
         self.assertIsNot(logo.cget("light_image"), default_logo_light)
         self.assertIsNot(logo.cget("light_image"), logo.cget("dark_image"))
 
+    def test_all_builtin_themes_have_complete_valid_palettes_and_brand_tones(self):
+        import re
+        import customtkinter as ctk
+        from app.UI.brand import _TONES
+        from app.UI.styles import (
+            BUILTIN_COLOR_THEMES,
+            Colors,
+            _DEFAULT_PALETTE,
+            apply_color_theme,
+            current_color_theme,
+            graph_cluster_palette,
+            relative_luminance,
+        )
+
+        hex_re = re.compile(r"^#[0-9A-Fa-f]{6}$")
+        for theme_id in BUILTIN_COLOR_THEMES:
+            applied = apply_color_theme(theme_id)
+            self.assertEqual(applied, theme_id)
+            self.assertEqual(current_color_theme(), theme_id)
+
+            for token_name in _DEFAULT_PALETTE:
+                pair = getattr(Colors, token_name)
+                self.assertEqual(len(pair), 2, f"{theme_id}.{token_name}")
+                for hex_val in pair:
+                    self.assertRegex(hex_val, hex_re, f"{theme_id}.{token_name}")
+
+            for tone_name, pair in _TONES.items():
+                self.assertEqual(len(pair), 2, f"{theme_id} tone {tone_name}")
+                for hex_val in pair:
+                    self.assertRegex(hex_val, hex_re, f"{theme_id} tone {tone_name}")
+
+            for is_dark in (False, True):
+                ctk.set_appearance_mode("dark" if is_dark else "light")
+                clusters = graph_cluster_palette(is_dark)
+                self.assertGreaterEqual(len(clusters), 4)
+                for c_hex in clusters:
+                    self.assertRegex(c_hex, hex_re)
+
+                idx = 1 if is_dark else 0
+                l_pri = relative_luminance(Colors.primary[idx])
+                l_on = relative_luminance(Colors.on_primary[idx])
+                ratio = (max(l_pri, l_on) + 0.05) / (min(l_pri, l_on) + 0.05)
+                self.assertGreater(ratio, 3.0, f"Low primary contrast in {theme_id} ({is_dark=})")
+
+    def test_custom_theme_palette_derivation_persistence_and_customizer_dialog(self):
+        import customtkinter as ctk
+        from app.UI.styles import (
+            Colors,
+            _DEFAULT_PALETTE,
+            apply_color_theme,
+            current_color_theme,
+            derive_custom_palette,
+            derive_opposite_mode_seed,
+            load_theme_preferences,
+            set_custom_palette_seeds,
+        )
+        from app.UI.theme_customizer import ThemeCustomizerDialog
+
+        light_seed = {
+            "bg": "#F4F8FB",
+            "sidebar": "#E8F0F6",
+            "card": "#FFFFFF",
+            "primary": "#0284C7",
+            "text": "#0F172A",
+            "code": "#0D9488",
+        }
+        dark_seed = derive_opposite_mode_seed(light_seed, target_is_dark=True)
+        self.assertEqual(set(dark_seed.keys()), set(light_seed.keys()))
+        derived = derive_custom_palette(light_seed, dark_seed)
+        self.assertEqual(set(derived.keys()), set(_DEFAULT_PALETTE.keys()))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                set_custom_palette_seeds(light_seed, dark_seed, apply=True)
+                self.assertEqual(current_color_theme(), "custom")
+                self.assertEqual(Colors.primary[0], "#0284C7")
+
+                # Verify JSON & '%' safe preference round-trip
+                cf.set_json_preference(
+                    "custom_theme_palette",
+                    {"name": "100% Ocean", "light": light_seed, "dark": dark_seed},
+                )
+                cf.set_preference("color_theme", "custom")
+                apply_color_theme("nord")
+                restored = load_theme_preferences()
+                self.assertEqual(restored, "custom")
+                self.assertEqual(apply_color_theme(restored), "custom")
+                self.assertEqual(Colors.bg[0], "#F4F8FB")
+
+                # GUI customizer dialog live preview, Cancel revert, and Apply persistence
+                try:
+                    root = ctk.CTk()
+                    root.withdraw()
+                except Exception as exc:
+                    self.skipTest(f"Display unavailable for GUI test: {exc}")
+                try:
+                    apply_color_theme("nord")
+                    ctk.set_appearance_mode("dark")
+                    reverted_calls = []
+                    applied_calls = []
+                    dlg = ThemeCustomizerDialog(
+                        root,
+                        on_apply=lambda: applied_calls.append(True),
+                        on_revert=lambda: reverted_calls.append(True),
+                    )
+                    self.assertTrue(dlg.apply_preset("Tokyo Night"))
+                    self.assertEqual(current_color_theme(), "custom")
+                    self.assertTrue(dlg.set_role_color("primary", "#FF5500", mode="dark"))
+                    self.assertEqual(Colors.primary[1], "#FF5500")
+
+                    # Cancel reverts back to Nord
+                    dlg.cancel_and_close()
+                    self.assertEqual(current_color_theme(), "nord")
+                    self.assertTrue(reverted_calls)
+
+                    # Re-open, customize, save named palette with '%', and Apply Theme
+                    dlg2 = ThemeCustomizerDialog(
+                        root,
+                        on_apply=lambda: applied_calls.append(True),
+                        on_revert=lambda: reverted_calls.append(True),
+                    )
+                    self.assertTrue(dlg2.apply_preset("Tokyo Night"))
+                    self.assertTrue(dlg2.set_role_color("primary", "#38BDF8", mode="dark"))
+                    self.assertTrue(dlg2.save_named_palette("100% Custom Sky"))
+                    dlg2.apply_and_close()
+                    self.assertEqual(current_color_theme(), "custom")
+                    self.assertEqual(Colors.primary[1], "#38BDF8")
+                    self.assertEqual(cf.get_preference("color_theme"), "custom")
+                    saved_list = cf.get_json_preference("saved_color_palettes", [])
+                    self.assertTrue(any(item["name"] == "100% Custom Sky" for item in saved_list))
+                finally:
+                    root.destroy()
+            finally:
+                cf.base_path = old_base
+
 
 class ImageAndGifEditorTests(unittest.TestCase):
     def test_markdown_and_wiki_image_tokens_and_backlink_exclusion(self):
@@ -686,6 +823,56 @@ class ImageAndGifEditorTests(unittest.TestCase):
                     self.assertFalse(mv.pinned)
                     self.assertEqual(topmost_calls[-1], False)
                     self.assertTrue(bool(mv.sidebar_frame.grid_info()))
+
+                    # Entering sticky mode from fullscreen or maximized must exit fullscreen/zoomed and shrink window
+                    fs_state = {"fullscreen": True}
+                    state_calls = {"cur": "zoomed"}
+                    geom_calls: list[str] = []
+                    orig_state = app.state
+                    orig_geom = app.geometry
+
+                    def spy_state(*args):
+                        if args:
+                            state_calls["cur"] = args[0]
+                            return ""
+                        return state_calls["cur"]
+
+                    def spy_attr_fs(*args):
+                        if len(args) >= 2 and args[0] == "-fullscreen":
+                            fs_state["fullscreen"] = bool(args[1])
+                            return ""
+                        if len(args) == 1 and args[0] == "-fullscreen":
+                            return fs_state["fullscreen"]
+                        return spy_attributes(*args)
+
+                    def spy_geom(*args):
+                        if args:
+                            geom_calls.append(args[0])
+                        return orig_geom(*args)
+
+                    app.attributes = spy_attr_fs
+                    app.state = spy_state
+                    app.geometry = spy_geom
+                    try:
+                        mv.toggle_sticky_mode()
+                        app.update_idletasks()
+                        self.assertTrue(mv.sticky_mode)
+                        self.assertFalse(fs_state["fullscreen"])
+                        self.assertEqual(state_calls["cur"], "normal")
+                        self.assertTrue(geom_calls)
+                        parsed = mv._parse_geometry_size(geom_calls[-1])
+                        self.assertIsNotNone(parsed)
+                        self.assertLessEqual(parsed[0], 420)
+                        self.assertLessEqual(parsed[1], 460)
+
+                        mv.toggle_sticky_mode()
+                        app.update_idletasks()
+                        self.assertFalse(mv.sticky_mode)
+                        self.assertTrue(fs_state["fullscreen"])
+                        self.assertEqual(state_calls["cur"], "zoomed")
+                    finally:
+                        app.state = orig_state
+                        app.geometry = orig_geom
                 finally:
                     app.attributes = orig_attributes
             finally:
@@ -926,6 +1113,137 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 app.destroy()
                 cf.base_path = old_base
 
+    def test_knowledge_graph_smooth_verlet_convergence_and_retained_canvas_items(self) -> None:
+        import math
+        import customtkinter as ctk
+        from app.core.vault import Note
+        from app.UI.graph_view import (
+            ALPHA_DECAY,
+            KnowledgeGraphView,
+            build_knowledge_graph,
+            step_force_layout,
+        )
+        from app.UI.styles import apply_color_theme
+
+        # 1. Build an 80-node multi-cluster graph to exercise Barnes-Hut + 1/r Verlet cooling
+        notes: list[Note] = []
+        links: dict[int, set[str]] = {}
+        for i in range(1, 81):
+            notes.append(Note(i, 0, f"Very Long Knowledge Note Title Number {i}", "", True, "", "", ".md"))
+            targets: set[str] = set()
+            if i % 20 != 1:
+                hub = ((i - 1) // 20) * 20 + 1
+                targets.add(f"very long knowledge note title number {hub}")
+            if i % 5 == 0 and i < 80:
+                targets.add(f"very long knowledge note title number {i + 1}")
+            links[i] = targets
+
+        nodes, edges = build_knowledge_graph(notes, links)
+        self.assertEqual(len(nodes), 80)
+
+        alpha = 1.0
+        displacements: list[float] = []
+        for _ in range(250):
+            alpha += (0.0 - alpha) * ALPHA_DECAY
+            displacements.append(step_force_layout(nodes, edges, alpha))
+
+        for node in nodes.values():
+            self.assertTrue(math.isfinite(node.x) and math.isfinite(node.y))
+            self.assertTrue(math.isfinite(node.vx) and math.isfinite(node.vy))
+
+        # Graph must settle smoothly AND spread generously across space instead of collapsing
+        early_avg = sum(displacements[:10]) / 10.0
+        late_avg = sum(displacements[-10:]) / 10.0
+        self.assertLess(late_avg, early_avg * 0.35)
+        self.assertLess(late_avg, 0.35)
+        xs = [n.x for n in nodes.values()]
+        ys = [n.y for n in nodes.values()]
+        self.assertGreater(max(xs) - min(xs), 400.0)
+        self.assertGreater(max(ys) - min(ys), 400.0)
+
+        # 2. Verify retained-mode canvas items, label occlusion culling, and Forces popover updates
+        root = self._create_gui_or_skip(ctk.CTk)
+        try:
+            gv = KnowledgeGraphView(root, on_open_note=lambda _nid: None, on_close=lambda: None)
+            gv.pack(fill="both", expand=True)
+            root.update_idletasks()
+            gv.set_graph_data(notes[:24], {k: links[k] for k in range(1, 25)}, active_note_id=1)
+
+            initial_node_ids = dict(gv._node_items)
+            initial_edge_ids = dict(gv._edge_items)
+            initial_label_ids = dict(gv._label_items)
+            self.assertEqual(len(initial_node_ids), 24)
+            self.assertGreater(len(initial_edge_ids), 0)
+
+            gv._update_positions()
+            gv._zoom_at(200, 150, 1.15)
+            gv.hover_node_id = 5
+            gv._styles_dirty = True
+            gv._update_positions(force_styles=True)
+
+            # Hovered node label must be visible with its full untruncated title
+            self.assertIn(5, gv._visible_label_boxes)
+            self.assertEqual(
+                gv.canvas.itemcget(gv._label_items[5], "text"),
+                "Very Long Knowledge Note Title Number 5",
+            )
+            # No two visible labels may overlap each other in screen coordinates
+            boxes = list(gv._visible_label_boxes.values())
+            for i in range(len(boxes)):
+                for j in range(i + 1, len(boxes)):
+                    a, b = boxes[i], boxes[j]
+                    overlaps = not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+                    self.assertFalse(overlaps, f"Overlapping labels detected: {a} vs {b}")
+
+            # Forces controls update parameters cleanly without recreating Canvas items
+            gv.toggle_forces_panel()
+            self.assertTrue(gv._forces_visible)
+            gv._on_repel_change(360.0)
+            self.assertEqual(gv._repel_strength, 360.0)
+            gv.rebloom_graph()
+            gv.reset_force_defaults()
+            self.assertEqual(gv._repel_strength, 260.0)
+
+            gv.apply_theme()
+            apply_color_theme("nord")
+            gv.apply_theme()
+
+            self.assertEqual(gv._node_items, initial_node_ids)
+            self.assertEqual(gv._edge_items, initial_edge_ids)
+            self.assertEqual(gv._label_items, initial_label_ids)
+
+            # Nodes and halos render as anti-aliased PhotoImage sprites rather than jagged ovals
+            from app.UI.brand import icon_image
+            self.assertIsNotNone(icon_image("refresh", 14))
+            sample_oid = gv._node_items[1]
+            sample_hid = gv._halo_items[1]
+            self.assertEqual(gv.canvas.type(sample_oid), "image")
+            self.assertEqual(gv.canvas.type(sample_hid), "image")
+            self.assertEqual(gv.canvas.tk.call("image", "type", gv.canvas.itemcget(sample_oid, "image")), "photo")
+
+            # Refresh resets collapsed/dragged positions back to an equally spaced layout
+            for node in gv.nodes.values():
+                node.x = 0.0
+                node.y = 0.0
+            gv.refresh_graph()
+            ref_xs = [n.x for n in gv.nodes.values()]
+            ref_ys = [n.y for n in gv.nodes.values()]
+            self.assertGreater(max(ref_xs) - min(ref_xs), 250.0)
+            self.assertGreater(max(ref_ys) - min(ref_ys), 250.0)
+
+            # Narrow toolbar wraps all controls onto row 1 while keeping Close pinned at row 0
+            gv._update_toolbar_layout(width_override=520)
+            self.assertTrue(gv._toolbar_wrapped)
+            self.assertEqual(int(gv._controls.grid_info()["row"]), 1)
+            self.assertEqual(int(gv._close_button.grid_info()["row"]), 0)
+            gv._update_toolbar_layout(width_override=1400)
+            self.assertFalse(gv._toolbar_wrapped)
+            self.assertEqual(int(gv._controls.grid_info()["row"]), 0)
+            gv.stop()
+        finally:
+            apply_color_theme("default")
+            root.destroy()
+
     def test_copy_uploaded_image_and_gif_in_note_to_clipboard(self) -> None:
         import io
         import tkinter as tk
@@ -1072,6 +1390,10 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 self.assertTrue(tour.active)
                 self.assertEqual(tour.current_index, 0)
                 self.assertEqual(tour.steps[0].key, "new_note")
+                step_map = {s.key: s for s in tour.steps}
+                self.assertIn("themes", step_map)
+                self.assertIn("Refresh", step_map["graph_view"].description)
+                self.assertIn("fullscreen", step_map["sticky_pin"].description)
                 self.assertIn("1 /", tour.step_badge.cget("text"))
                 self.assertEqual(tour.next_button.cget("text"), "Next →")
                 self.assertGreaterEqual(

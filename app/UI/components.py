@@ -237,9 +237,11 @@ class Dialog(ctk.CTkToplevel):
         self.focus_force()
 
     def _set_appearance_mode(self, mode_string):  # CustomTkinter hook
+        skip_restore = bool(getattr(self, "_deactivate_windows_window_header_manipulation", False))
         super()._set_appearance_mode(mode_string)
-        # The Windows title-bar recolour withdraws the window; make sure it returns.
-        self.after(40, self._restore_after_theme_change)
+        if not skip_restore:
+            # The Windows title-bar recolour withdraws the window; make sure it returns.
+            self.after(40, self._restore_after_theme_change)
 
     def _restore_after_theme_change(self) -> None:
         self.reveal()

@@ -16,7 +16,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 APP_NAME = "Secure Notes"
-APP_VERSION = "1.5.1"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
+APP_VERSION = "1.5.2"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
 APP_USER_MODEL_ID = "SecureNotes.Desktop.App"
 
 _GRID = 24
@@ -45,6 +45,7 @@ _MONO_TONES = {
 
 _TONES = dict(_DEFAULT_TONES)
 _mono_active = False
+_active_logo_colors: tuple[tuple[str, str], tuple[str, str]] | None = None
 _icon_registry: list[tuple[ctk.CTkImage, str, str]] = []
 _logo_registry: list[ctk.CTkImage] = []
 _last_tk_root_id: int | None = None
@@ -103,6 +104,42 @@ def _brand_logos() -> tuple[Image.Image, Image.Image, Image.Image]:
     return default_img, mono_light, mono_dark
 
 
+def _hex_to_rgba(hex_color: str) -> tuple[int, int, int, int]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) != 6:
+        return (79, 70, 229, 255)
+    return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16), 255)
+
+
+def _blend_rgba(c1: tuple[int, int, int, int], c2: tuple[int, int, int, int], t: float) -> tuple[int, int, int, int]:
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+        255,
+    )
+
+
+@lru_cache(maxsize=32)
+def _tinted_brand_logos(
+    light_primary: str,
+    light_on_primary: str,
+    dark_primary: str,
+    dark_on_primary: str,
+) -> tuple[Image.Image, Image.Image]:
+    """Render tinted brand logo variants for light and dark appearance modes."""
+    default_img = _brand_logos()[0]
+    lp = _hex_to_rgba(light_primary)
+    lon = _hex_to_rgba(light_on_primary)
+    lfold = _blend_rgba(lon, lp, 0.28)
+    dp = _hex_to_rgba(dark_primary)
+    don = _hex_to_rgba(dark_on_primary)
+    dfold = _blend_rgba(don, dp, 0.28)
+    light_logo = _draw_mark_image(lp, lon, lfold, default_img.size)
+    dark_logo = _draw_mark_image(dp, don, dfold, default_img.size)
+    return light_logo, dark_logo
+
+
 def logo_image(size: int) -> ctk.CTkImage:
     """Return the Secure Notes brand mark scaled for CustomTkinter."""
     _ensure_tk_session()
@@ -112,9 +149,16 @@ def logo_image(size: int) -> ctk.CTkImage:
 @lru_cache(maxsize=16)
 def _cached_logo_image(size: int) -> ctk.CTkImage:
     default_img, mono_light, mono_dark = _brand_logos()
+    if _mono_active:
+        light_img, dark_img = mono_light, mono_dark
+    elif _active_logo_colors is not None:
+        (lp, lon), (dp, don) = _active_logo_colors
+        light_img, dark_img = _tinted_brand_logos(lp, lon, dp, don)
+    else:
+        light_img, dark_img = default_img, default_img
     img = ctk.CTkImage(
-        light_image=mono_light if _mono_active else default_img,
-        dark_image=mono_dark if _mono_active else default_img,
+        light_image=light_img,
+        dark_image=dark_img,
         size=(size, size),
     )
     _logo_registry.append(img)
@@ -255,6 +299,16 @@ def _draw(name: str, color: str) -> Image.Image:
     elif name == "theme":
         pen.circle(12, 12, 8.5)
         pen.pie(3.5, 3.5, 20.5, 20.5, 90, 270)
+    elif name == "palette":
+        pen.arc(3.5, 3.5, 20.5, 20.5, 110, 385)
+        pen.arc(11.5, 12.5, 20.5, 20.5, 295, 115)
+        pen.line((13.0, 19.8), (11.5, 17.0), (14.5, 13.8), (20.2, 13.2))
+        pen.circle(8.2, 10.2, 1.15, fill=True)
+        pen.circle(11.6, 7.6, 1.15, fill=True)
+        pen.circle(15.6, 9.2, 1.15, fill=True)
+    elif name == "refresh":
+        pen.arc(4.5, 4.5, 19.5, 19.5, 45, 330)
+        pen.line((18.5, 4.6), (18.5, 8.3), (14.8, 8.3))
     elif name == "import":
         pen.line((4, 15), (4, 19), (5, 20), (19, 20), (20, 19), (20, 15))
         pen.line((12, 4), (12, 15))
@@ -348,20 +402,31 @@ def _safe_configure_ctk_image(img: ctk.CTkImage, light_img: Image.Image, dark_im
     del old_photos
 
 
-def sync_brand_palette(is_mono: bool) -> None:
-    """Switch cached brand icons and logos between Default and Monochrome palettes."""
-    global _mono_active
+def sync_brand_palette(
+    is_mono: bool = False,
+    *,
+    tones: dict[str, tuple[str, str]] | None = None,
+    logo_colors: tuple[tuple[str, str], tuple[str, str]] | None = None,
+) -> None:
+    """Switch cached brand icons and logos to the active theme palette."""
+    global _mono_active, _active_logo_colors
     _mono_active = is_mono
-    active_tones = _MONO_TONES if is_mono else _DEFAULT_TONES
-    _TONES.update(active_tones)
+    _active_logo_colors = None if is_mono else logo_colors
+    if tones is not None:
+        _TONES.update(tones)
+    else:
+        _TONES.update(_MONO_TONES if is_mono else _DEFAULT_TONES)
     for img, name, tone in _icon_registry:
         light, dark = _TONES[tone]
         _safe_configure_ctk_image(img, _draw(name, light), _draw(name, dark))
     if _logo_registry:
         default_img, mono_light, mono_dark = _brand_logos()
+        if is_mono:
+            light_logo, dark_logo = mono_light, mono_dark
+        elif logo_colors is not None:
+            (lp, lon), (dp, don) = logo_colors
+            light_logo, dark_logo = _tinted_brand_logos(lp, lon, dp, don)
+        else:
+            light_logo, dark_logo = default_img, default_img
         for logo in _logo_registry:
-            _safe_configure_ctk_image(
-                logo,
-                mono_light if is_mono else default_img,
-                mono_dark if is_mono else default_img,
-            )
+            _safe_configure_ctk_image(logo, light_logo, dark_logo)

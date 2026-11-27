@@ -1,8 +1,10 @@
 import configparser
+import json
 import os
 import shutil
 import time
 from pathlib import Path
+from typing import Any
 
 try:
     # FIXED: Use relative import for sibling file
@@ -338,7 +340,7 @@ def open_existing_filesystem_vault(folder_path: str | Path, name: str | None = N
 
 def get_preference(key: str, default: str = "") -> str:
     """Read a non-sensitive UI preference from the central config."""
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config.read(ensure_config())
     return config.get('preferences', key, fallback=default)
 
@@ -346,13 +348,29 @@ def get_preference(key: str, default: str = "") -> str:
 def set_preference(key: str, value: str) -> None:
     """Persist a non-sensitive UI preference in the central config."""
     config_path = ensure_config()
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config.read(config_path)
     if not config.has_section('preferences'):
         config.add_section('preferences')
     config.set('preferences', key, value)
     with open(config_path, "w") as f:
         config.write(f)
+
+
+def get_json_preference(key: str, default: Any = None) -> Any:
+    """Read a JSON-encoded non-sensitive UI preference from the central config."""
+    raw = get_preference(key, "")
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return default
+
+
+def set_json_preference(key: str, value: Any) -> None:
+    """Persist a JSON-serializable non-sensitive UI preference in the central config."""
+    set_preference(key, json.dumps(value, separators=(",", ":")))
 
 
 def create_db(password: str, name:str):

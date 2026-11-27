@@ -6,13 +6,15 @@ import webbrowser
 import customtkinter as ctk
 
 import app.core.config as cf
+from app.UI.brand import APP_NAME, APP_USER_MODEL_ID
+from app.UI.components import set_window_icon
 from app.core.updater import ReleaseInfo, check_for_update, download_installer, launch_windows_installer
 from app.UI.brand import APP_NAME, APP_USER_MODEL_ID, APP_VERSION
 from app.UI.components import Dialog, primary_button, secondary_button, set_window_icon
 from app.UI.login_view import LoginView
 from app.UI.main_view import MainView
 from app.UI.setup_view import SetupView
-from app.UI.styles import Colors, Fonts, apply_color_theme
+from app.UI.styles import Colors, Fonts, apply_color_theme, load_theme_preferences
 from app.UI.welcome_view import WelcomeView
 
 AUTO_UPDATE_POLL_MS = 30 * 60 * 1000  # 30 minutes
@@ -247,7 +249,7 @@ def _initial_theme() -> str:
 
 if __name__ == "__main__":
     _register_windows_app_id()
-    apply_color_theme(cf.get_preference("color_theme", "default"))
+    apply_color_theme(load_theme_preferences())
     ctk.set_appearance_mode(_initial_theme())
     app = MainApp()
     app.mainloop()

@@ -23,8 +23,10 @@ from .components import (
 )
 from .graph_view import KnowledgeGraphView
 from .markdown_editor import MarkdownEditorController, load_image_file
+from .theme_customizer import ThemeCustomizerDialog
 from .tutorial import TutorialOverlay, TutorialStep
 from .styles import (
+    COLOR_THEMES,
     COLOR_THEME_LABELS,
     Colors,
     Fonts,
@@ -33,6 +35,7 @@ from .styles import (
     color_theme_label,
     current_color_theme,
     resolve,
+    theme_preview_swatches,
 )
 
 EDITOR_FONTS = ("Segoe UI", "Cascadia Mono", "Georgia")
@@ -89,7 +92,11 @@ class MainView(ctk.CTkFrame):
         self.sticky_mode = False
         self.pinned = False
         self._saved_geometry: str | None = None
+        self._saved_window_state: str = "normal"
+        self._saved_fullscreen: bool = False
+        self._saved_zoomed_attr: bool = False
         self._sticky_geometry: str | None = None
+        self._sticky_job: str | None = None
         self._pre_sticky_context_visible = True
         self._filter_visible = False
         self._active_ext_filters: set[str] = set()
@@ -98,6 +105,8 @@ class MainView(ctk.CTkFrame):
         self._navigating_history: bool = False
         self.graph_visible: bool = False
         self.settings_dialog: Dialog | None = None
+        self.theme_customizer_dialog: ThemeCustomizerDialog | None = None
+        self._settings_theme_tiles: list[tuple[ctk.CTkFrame, tk.Canvas, ctk.CTkLabel, str]] = []
         self.tutorial_overlay: TutorialOverlay | None = None
         self._build()
         self.tutorial_overlay = TutorialOverlay(
@@ -313,6 +322,7 @@ class MainView(ctk.CTkFrame):
             center,
             on_open_note=self._open_note_from_graph,
             on_close=lambda: self.set_graph_view(False),
+            on_refresh=self._refresh_graph_view,
         )
 
     def _build_context_panel(self) -> None:
@@ -354,6 +364,8 @@ class MainView(ctk.CTkFrame):
         if self.vault is None or self.controller.focus_get() is None:
             return None
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
+            return None
+        if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
             return None
         action()
         return "break"
@@ -447,10 +459,15 @@ class MainView(ctk.CTkFrame):
         self.save()
         if self.tutorial_overlay is not None and self.tutorial_overlay.active:
             self.tutorial_overlay.stop()
-        for job in (self._save_job, self._search_job):
+        for job in (self._save_job, self._search_job, self._sticky_job):
             if job:
-                self.after_cancel(job)
-        self._save_job = self._search_job = None
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+        self._save_job = self._search_job = self._sticky_job = None
+        if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
+            self.theme_customizer_dialog.close()
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
             self.settings_dialog.close()
         self.vault.close()
@@ -917,6 +934,18 @@ class MainView(ctk.CTkFrame):
     def _open_note_from_graph(self, note_id: int) -> None:
         self.set_graph_view(False)
         self.open_note(note_id)
+
+    def _refresh_graph_view(self) -> None:
+        if not self.vault:
+            return
+        self.save()
+        self._reload()
+        self.graph_view.set_graph_data(
+            self._all_notes,
+            self._note_links,
+            self.note_id,
+            preserve_positions=False,
+        )
 
     # ------------------------------------------------------------ navigation
     def _record_navigation(self, note_id: int) -> None:
@@ -1522,6 +1551,50 @@ class MainView(ctk.CTkFrame):
                 text_color=Colors.primary if self.pinned else Colors.text_faint,
             )
 
+    @staticmethod
+    def _parse_geometry_size(geom: str) -> tuple[int, int] | None:
+        try:
+            size_part = geom.split("+", 1)[0].split("-", 1)[0]
+            w_str, h_str = size_part.split("x", 1)
+            return int(w_str), int(h_str)
+        except (ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def _default_sticky_geometry(root) -> str:
+        scaling = ctk.ScalingTracker.get_window_scaling(root)
+        screen_w = root.winfo_screenwidth() / max(scaling, 0.5)
+        w, h = 360, 420
+        x = int(max(16, (screen_w - w - 32) * scaling))
+        y = int(48 * scaling)
+        return f"{w}x{h}+{x}+{y}"
+
+    def _enforce_sticky_geometry(self, target_geom: str) -> None:
+        self._sticky_job = None
+        if not self.sticky_mode or not self.winfo_exists():
+            return
+        root = self.controller
+        try:
+            if root.attributes("-fullscreen"):
+                root.attributes("-fullscreen", False)
+        except tk.TclError:
+            pass
+        try:
+            if root.attributes("-zoomed"):
+                root.attributes("-zoomed", False)
+        except tk.TclError:
+            pass
+        try:
+            if root.state() != "normal":
+                root.state("normal")
+        except tk.TclError:
+            pass
+        try:
+            root.minsize(260, 260)
+            root.geometry(target_geom)
+        except tk.TclError:
+            pass
+
     def toggle_sticky_mode(self) -> None:
         self.set_sticky_mode(not self.sticky_mode)
 
@@ -1530,6 +1603,13 @@ class MainView(ctk.CTkFrame):
         if enabled == self.sticky_mode:
             return
         root = self.controller
+        if self._sticky_job is not None:
+            try:
+                self.after_cancel(self._sticky_job)
+            except tk.TclError:
+                pass
+            self._sticky_job = None
+
         self.sticky_mode = enabled
         self.sticky_button.configure(
             image=icon_image("sticky", 17, "primary" if enabled else "muted"),
@@ -1538,7 +1618,48 @@ class MainView(ctk.CTkFrame):
         if enabled:
             if self.tutorial_overlay is not None and self.tutorial_overlay.active:
                 self.tutorial_overlay.stop()
-            self._saved_geometry = root.geometry()
+            if self.graph_visible:
+                self.set_graph_view(False)
+
+            try:
+                state = str(root.state())
+            except tk.TclError:
+                state = "normal"
+            try:
+                is_fs = bool(root.attributes("-fullscreen"))
+            except tk.TclError:
+                is_fs = False
+            try:
+                is_zoomed_attr = bool(root.attributes("-zoomed"))
+            except tk.TclError:
+                is_zoomed_attr = False
+
+            self._saved_window_state = state
+            self._saved_fullscreen = is_fs
+            self._saved_zoomed_attr = is_zoomed_attr
+            if (state == "normal" and not is_fs and not is_zoomed_attr) or not self._saved_geometry:
+                try:
+                    self._saved_geometry = root.geometry()
+                except tk.TclError:
+                    pass
+
+            if is_fs:
+                try:
+                    root.attributes("-fullscreen", False)
+                except tk.TclError:
+                    pass
+            if is_zoomed_attr:
+                try:
+                    root.attributes("-zoomed", False)
+                except tk.TclError:
+                    pass
+            if state != "normal":
+                try:
+                    root.state("normal")
+                except tk.TclError:
+                    pass
+            root.update_idletasks()
+
             self._pre_sticky_context_visible = self._context_visible
             self.sidebar_frame.grid_remove()
             self.sidebar_divider.grid_remove()
@@ -1549,23 +1670,36 @@ class MainView(ctk.CTkFrame):
             self.title.grid_configure(padx=(12, 12), pady=(2, 2))
             self.editor.grid_configure(padx=(12, 4), pady=(0, 8))
             root.minsize(260, 260)
-            if self._sticky_geometry:
-                root.geometry(self._sticky_geometry)
+
+            parsed = self._parse_geometry_size(self._sticky_geometry or "")
+            if parsed is not None and 240 <= parsed[0] <= 560 and 240 <= parsed[1] <= 640:
+                target_geom = self._sticky_geometry  # type: ignore[assignment]
             else:
-                scaling = ctk.ScalingTracker.get_window_scaling(root)
-                screen_w = root.winfo_screenwidth() / scaling
-                w, h = 360, 420
-                x = int(max(16, (screen_w - w - 32) * scaling))
-                y = int(48 * scaling)
-                root.geometry(f"{w}x{h}+{x}+{y}")
+                target_geom = self._default_sticky_geometry(root)
+
+            root.geometry(target_geom)
+            self._sticky_job = self.after(25, lambda g=target_geom: self._enforce_sticky_geometry(g))
             self.set_pinned(True, announce=False)
             if announce and self.note_id is not None:
                 self.status.configure(text="Sticky note", text_color=Colors.primary)
         else:
             try:
-                self._sticky_geometry = root.geometry()
+                cur_state = str(root.state())
             except tk.TclError:
-                pass
+                cur_state = "normal"
+            try:
+                cur_fs = bool(root.attributes("-fullscreen"))
+            except tk.TclError:
+                cur_fs = False
+            if cur_state == "normal" and not cur_fs:
+                try:
+                    cand = root.geometry()
+                    parsed = self._parse_geometry_size(cand)
+                    if parsed is not None and parsed[0] <= 560 and parsed[1] <= 640:
+                        self._sticky_geometry = cand
+                except tk.TclError:
+                    pass
+
             self.sidebar_frame.grid()
             self.sidebar_divider.grid()
             self.editor_bar.grid_configure(padx=(24, 12), pady=(6, 0))
@@ -1576,6 +1710,22 @@ class MainView(ctk.CTkFrame):
             root.minsize(*default_min)
             if self._saved_geometry:
                 root.geometry(self._saved_geometry)
+            root.update_idletasks()
+            if self._saved_window_state == "zoomed":
+                try:
+                    root.state("zoomed")
+                except tk.TclError:
+                    pass
+            if self._saved_zoomed_attr:
+                try:
+                    root.attributes("-zoomed", True)
+                except tk.TclError:
+                    pass
+            if self._saved_fullscreen:
+                try:
+                    root.attributes("-fullscreen", True)
+                except tk.TclError:
+                    pass
             self.set_pinned(False, announce=False)
             if announce and self.note_id is not None:
                 self.status.configure(text="", text_color=Colors.text_faint)
@@ -1637,13 +1787,13 @@ class MainView(ctk.CTkFrame):
             TutorialStep(
                 key="graph_view",
                 title="Knowledge Graph (Ctrl+G)",
-                description="Explore how all your notes connect via [[wiki-links]] in an interactive force graph.",
+                description="Explore how notes connect via [[wiki-links]] in an interactive constellation graph with anti-aliased nodes, live Forces sliders, and Refresh to re-space evenly.",
                 widget_getter=lambda: getattr(self, "graph_button", None),
             ),
             TutorialStep(
                 key="sticky_pin",
                 title="Sticky Note & Pin on Top",
-                description="Shrink into a compact floating sticky note (Ctrl+Shift+S) or pin above other windows (Ctrl+Shift+P).",
+                description="Shrink any window — even maximized or fullscreen — into a compact floating sticky note (Ctrl+Shift+S), or pin above other windows (Ctrl+Shift+P).",
                 widget_getter=lambda: getattr(self, "sticky_button", None),
             ),
             TutorialStep(
@@ -1653,9 +1803,15 @@ class MainView(ctk.CTkFrame):
                 widget_getter=lambda: getattr(self, "context_panel_button", None),
             ),
             TutorialStep(
+                key="themes",
+                title="Themes & Custom Color Palettes",
+                description="Toggle Light/Dark mode here, or open Settings (Ctrl+,) for 8 built-in themes (Nord, Catppuccin, Gruvbox, Rosé Pine, Solarized, Forest, Monochrome) and a Custom Color Palette editor.",
+                widget_getter=lambda: getattr(self, "theme_button", None),
+            ),
+            TutorialStep(
                 key="footer_controls",
-                title="Settings, Theme, Export & Lock",
-                description="Customize appearance, switch Light/Dark mode, export backups as .zip, or lock your vault (Ctrl+L).",
+                title="Settings, Export & Lock",
+                description="Open Settings (Ctrl+,) for themes, palettes, fonts and updates, export .zip backups, or lock your vault (Ctrl+L).",
                 widget_getter=lambda: getattr(self, "settings_button", None),
             ),
         ]
@@ -1664,6 +1820,8 @@ class MainView(ctk.CTkFrame):
         """Launch the comic-cloud button walkthrough from step 1."""
         if not self.vault or self.tutorial_overlay is None:
             return
+        if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
+            self.theme_customizer_dialog.close()
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
             self.settings_dialog.close()
         if self.sticky_mode:
@@ -1682,11 +1840,57 @@ class MainView(ctk.CTkFrame):
         ctk.set_appearance_mode(value.lower())
         cf.set_preference("theme", value.lower())
         self.after(20, self._apply_editor_theme)
+        self.after(25, self._refresh_settings_theme_tiles)
 
     def change_color_theme(self, value: str) -> None:
         palette = apply_color_theme(value)
         cf.set_preference("color_theme", palette)
         self.after(20, self._apply_editor_theme)
+        self._refresh_settings_theme_tiles()
+
+    def _refresh_settings_theme_tiles(self) -> None:
+        if not self._settings_theme_tiles or self.settings_dialog is None or not self.settings_dialog.winfo_exists():
+            return
+        active_id = current_color_theme()
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        for tile, dots, lbl, theme_id in self._settings_theme_tiles:
+            if not tile.winfo_exists():
+                continue
+            is_active = theme_id == active_id
+            tile.configure(
+                fg_color=Colors.selected if is_active else Colors.sidebar,
+                border_width=2 if is_active else 1,
+                border_color=Colors.primary if is_active else Colors.border,
+            )
+            lbl.configure(font=Fonts.small_bold if is_active else Fonts.small)
+            dots.configure(bg=resolve(Colors.selected if is_active else Colors.sidebar))
+            dots.delete("all")
+            bg_c, side_c, pri_c, _txt_c = theme_preview_swatches(theme_id, is_dark)
+            border_c = resolve(Colors.border)
+            for idx, hex_col in enumerate((bg_c, side_c, pri_c)):
+                cx = 6 + idx * 9
+                dots.create_oval(cx - 4, 3, cx + 4, 11, fill=hex_col, outline=border_c, width=1)
+
+    def open_theme_customizer(self) -> None:
+        """Open the custom colour palette editor with live preview."""
+        if not self.vault:
+            return
+        if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
+            self.theme_customizer_dialog.reveal()
+            return
+        owner = self.settings_dialog if (self.settings_dialog is not None and self.settings_dialog.winfo_exists()) else self
+
+        def on_live_update() -> None:
+            self._apply_editor_theme()
+            self._refresh_settings_theme_tiles()
+
+        dialog = ThemeCustomizerDialog(
+            owner,
+            on_apply=on_live_update,
+            on_revert=on_live_update,
+        )
+        self.theme_customizer_dialog = dialog
+        dialog.present()
 
     def change_editor_font(self, family: str) -> None:
         self._editor_family = family
@@ -1701,28 +1905,81 @@ class MainView(ctk.CTkFrame):
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
             self.settings_dialog.reveal()
             return
-        dialog = Dialog(self, "Settings", width=380)
+        dialog = Dialog(self, "Settings", width=420)
         self.settings_dialog = dialog
+        self._settings_theme_tiles = []
         dialog.heading("Settings")
 
+        scaling = ctk.ScalingTracker.get_window_scaling(self)
+        screen_h = self.winfo_screenheight() / max(scaling, 0.5)
+        if screen_h < 820:
+            container = ctk.CTkScrollableFrame(
+                dialog.body,
+                fg_color="transparent",
+                corner_radius=0,
+                height=min(470, int(screen_h * 0.62)),
+                scrollbar_button_color=Colors.border,
+                scrollbar_button_hover_color=Colors.text_faint,
+            )
+            container.pack(fill="both", expand=True)
+        else:
+            container = ctk.CTkFrame(dialog.body, fg_color="transparent")
+            container.pack(fill="both", expand=True)
+
         def section(text: str) -> None:
-            ctk.CTkLabel(dialog.body, text=text, font=Fonts.section, text_color=Colors.text_faint,
-                         anchor="w").pack(fill="x", pady=(12, 4))
+            ctk.CTkLabel(container, text=text, font=Fonts.section, text_color=Colors.text_faint,
+                         anchor="w").pack(fill="x", pady=(10, 4))
 
         section("APPEARANCE")
-        field_label(dialog.body, "Theme").pack(fill="x", pady=(0, 4))
-        color_theme = ctk.CTkSegmentedButton(
-            dialog.body, values=list(COLOR_THEME_LABELS), command=self.change_color_theme, height=32,
-            corner_radius=Metrics.radius, font=Fonts.body, fg_color=Colors.sidebar,
-            selected_color=Colors.selected, selected_hover_color=Colors.active,
-            unselected_color=Colors.sidebar, unselected_hover_color=Colors.hover, text_color=Colors.text,
-        )
-        color_theme.set(color_theme_label(cf.get_preference("color_theme", current_color_theme())))
-        color_theme.pack(fill="x")
+        field_label(container, "Theme").pack(fill="x", pady=(0, 4))
 
-        field_label(dialog.body, "Appearance").pack(fill="x", pady=(10, 4))
+        theme_grid = ctk.CTkFrame(container, fg_color="transparent")
+        theme_grid.pack(fill="x")
+        for col in range(3):
+            theme_grid.grid_columnconfigure(col, weight=1)
+
+        for idx, (theme_id, label) in enumerate(zip(COLOR_THEMES, COLOR_THEME_LABELS)):
+            r, c = divmod(idx, 3)
+            tile = ctk.CTkFrame(
+                theme_grid,
+                height=30,
+                corner_radius=Metrics.radius,
+                fg_color=Colors.sidebar,
+                border_width=1,
+                border_color=Colors.border,
+                cursor="hand2",
+            )
+            tile.grid(
+                row=r,
+                column=c,
+                sticky="ew",
+                padx=(0 if c == 0 else 3, 3 if c < 2 else 0),
+                pady=2,
+            )
+            tile.grid_propagate(False)
+            dots = tk.Canvas(tile, width=30, height=14, highlightthickness=0, bd=0, cursor="hand2")
+            dots.pack(side="left", padx=(7, 5), pady=7)
+            lbl = ctk.CTkLabel(tile, text=label, font=Fonts.small, text_color=Colors.text, anchor="w")
+            lbl.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            for widget in (tile, dots, lbl):
+                widget.bind("<Button-1>", lambda _e, tid=theme_id: self.change_color_theme(tid))
+            self._settings_theme_tiles.append((tile, dots, lbl, theme_id))
+
+        self._refresh_settings_theme_tiles()
+
+        self.customize_palette_button = secondary_button(
+            container,
+            "Customize color palette…",
+            self.open_theme_customizer,
+            image=icon_image("palette", 15),
+            compound="left",
+            anchor="w",
+        )
+        self.customize_palette_button.pack(fill="x", pady=(6, 0))
+
+        field_label(container, "Appearance").pack(fill="x", pady=(10, 4))
         theme = ctk.CTkSegmentedButton(
-            dialog.body, values=["Light", "Dark", "System"], command=self.change_theme, height=32,
+            container, values=["Light", "Dark", "System"], command=self.change_theme, height=32,
             corner_radius=Metrics.radius, font=Fonts.body, fg_color=Colors.sidebar,
             selected_color=Colors.selected, selected_hover_color=Colors.active,
             unselected_color=Colors.sidebar, unselected_hover_color=Colors.hover, text_color=Colors.text,
@@ -1730,9 +1987,9 @@ class MainView(ctk.CTkFrame):
         saved_theme = cf.get_preference("theme", ctk.get_appearance_mode().lower()).capitalize()
         theme.set(saved_theme if saved_theme in {"Light", "Dark", "System"} else ctk.get_appearance_mode())
         theme.pack(fill="x")
-        field_label(dialog.body, "Editor font").pack(fill="x", pady=(10, 4))
+        field_label(container, "Editor font").pack(fill="x", pady=(10, 4))
         font = ctk.CTkOptionMenu(
-            dialog.body, values=list(EDITOR_FONTS), command=self.change_editor_font, height=32,
+            container, values=list(EDITOR_FONTS), command=self.change_editor_font, height=32,
             corner_radius=Metrics.radius, font=Fonts.body, dropdown_font=Fonts.body, fg_color=Colors.input_bg,
             button_color=Colors.input_bg, button_hover_color=Colors.hover, text_color=Colors.text,
             dropdown_fg_color=Colors.card, dropdown_hover_color=Colors.hover, dropdown_text_color=Colors.text,
@@ -1742,33 +1999,33 @@ class MainView(ctk.CTkFrame):
 
         section("IMPORT & EXPORT")
         export_btn = secondary_button(
-            dialog.body, "Export vault as .zip…", lambda: self.export_vault_zip(0),
+            container, "Export vault as .zip…", lambda: self.export_vault_zip(0),
             image=icon_image("export", 15), compound="left", anchor="w",
         )
         export_btn.pack(fill="x", pady=3)
         for label, action in (("Import Markdown file…", self.import_markdown),
                               ("Import folder of notes…", self.import_directory),
                               ("Merge another vault…", self.import_database)):
-            button = secondary_button(dialog.body, label, action, image=icon_image("import", 15), compound="left",
+            button = secondary_button(container, label, action, image=icon_image("import", 15), compound="left",
                                       anchor="w")
             button.pack(fill="x", pady=3)
 
         section("HELP")
         self.view_tutorial_button = secondary_button(
-            dialog.body, "View tutorial", self.start_tutorial,
+            container, "View tutorial", self.start_tutorial,
             image=icon_image("help", 15), compound="left", anchor="w",
         )
         self.view_tutorial_button.pack(fill="x", pady=3)
 
         section("UPDATES")
         update_status = ctk.CTkLabel(
-            dialog.body,
+            container,
             text=f"Current version: v{APP_VERSION}",
             font=Fonts.small,
             text_color=Colors.text_sub,
             anchor="w",
             justify="left",
-            wraplength=330,
+            wraplength=350,
         )
         update_status.pack(fill="x", pady=(0, 6))
         pending_release: list[ReleaseInfo | None] = [None]
@@ -1870,7 +2127,7 @@ class MainView(ctk.CTkFrame):
             threading.Thread(target=worker, daemon=True).start()
 
         update_btn = secondary_button(
-            dialog.body, "Check for updates", on_update_click,
+            container, "Check for updates", on_update_click,
             image=icon_image("import", 15), compound="left", anchor="w",
         )
         update_btn.pack(fill="x", pady=3)

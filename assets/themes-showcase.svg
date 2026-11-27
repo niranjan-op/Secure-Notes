@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="Secure Notes 8 built-in themes: Default, Monochrome, Nord, Catppuccin, Rosé Pine, Gruvbox, Solarized, and Forest">
+  <defs>
+    <style>
+      .t-name { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <!-- Row 1, Col 1: Default -->
+  <g transform="translate(10, 10)">
+    <rect width="204" height="154" rx="12" fill="#161618" stroke="#2C2C32" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#1C1C1F"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#2C2E4A"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#E8E8EB"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#8E8E96" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#8E8E96" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#8E8E96" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#2C2C32"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#E8E8EB"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#8E8E96" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#8E8E96" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#1E1E24"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#5EEAD4"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#6366F1"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#2C2C32" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#2C2C32" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#6366F1"/>
+    <circle cx="181" cy="73" r="3" fill="#5EEAD4"/>
+    <circle cx="183" cy="96" r="3" fill="#8E8E96"/>
+    <text x="14" y="137" class="t-name" fill="#E8E8EB">Default</text>
+    <circle cx="151" cy="133" r="4.5" fill="#161618" stroke="#2C2C32" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#1C1C1F" stroke="#2C2C32" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#6366F1"/>
+    <circle cx="190" cy="133" r="4.5" fill="#5EEAD4"/>
+  </g>
+
+  <!-- Row 1, Col 2: Monochrome -->
+  <g transform="translate(228, 10)">
+    <rect width="204" height="154" rx="12" fill="#000000" stroke="#242424" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#080808"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#292929"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#FFFFFF"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#A3A3A3" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#A3A3A3" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#A3A3A3" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#242424"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#FFFFFF"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#A3A3A3" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#A3A3A3" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#121212"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#F0F0F0"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#FFFFFF"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#242424" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#242424" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#FFFFFF"/>
+    <circle cx="181" cy="73" r="3" fill="#D4D4D4"/>
+    <circle cx="183" cy="96" r="3" fill="#71717A"/>
+    <text x="14" y="137" class="t-name" fill="#FFFFFF">Monochrome</text>
+    <circle cx="151" cy="133" r="4.5" fill="#000000" stroke="#333333" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#171717" stroke="#333333" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#FFFFFF"/>
+    <circle cx="190" cy="133" r="4.5" fill="#A3A3A3"/>
+  </g>
+
+  <!-- Row 1, Col 3: Nord -->
+  <g transform="translate(446, 10)">
+    <rect width="204" height="154" rx="12" fill="#2E3440" stroke="#434C5E" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#272C36"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#3A4B61"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#ECEFF4"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#A6B1C2" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#A6B1C2" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#A6B1C2" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#434C5E"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#ECEFF4"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#A6B1C2" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#A6B1C2" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#272C36"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#8FBCBB"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#88C0D0"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#434C5E" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#434C5E" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#88C0D0"/>
+    <circle cx="181" cy="73" r="3" fill="#8FBCBB"/>
+    <circle cx="183" cy="96" r="3" fill="#EBCB8B"/>
+    <text x="14" y="137" class="t-name" fill="#ECEFF4">Nord</text>
+    <circle cx="151" cy="133" r="4.5" fill="#2E3440" stroke="#434C5E" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#272C36" stroke="#434C5E" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#88C0D0"/>
+    <circle cx="190" cy="133" r="4.5" fill="#8FBCBB"/>
+  </g>
+
+  <!-- Row 1, Col 4: Catppuccin -->
+  <g transform="translate(664, 10)">
+    <rect width="204" height="154" rx="12" fill="#1E1E2E" stroke="#313244" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#181825"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#382E54"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#CDD6F4"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#A6ADC8" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#A6ADC8" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#A6ADC8" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#313244"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#CDD6F4"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#A6ADC8" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#A6ADC8" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#181825"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#94E2D5"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#CBA6F7"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#313244" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#313244" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#CBA6F7"/>
+    <circle cx="181" cy="73" r="3" fill="#94E2D5"/>
+    <circle cx="183" cy="96" r="3" fill="#F38BA8"/>
+    <text x="14" y="137" class="t-name" fill="#CDD6F4">Catppuccin</text>
+    <circle cx="151" cy="133" r="4.5" fill="#1E1E2E" stroke="#313244" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#181825" stroke="#313244" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#CBA6F7"/>
+    <circle cx="190" cy="133" r="4.5" fill="#94E2D5"/>
+  </g>
+
+  <!-- Row 2, Col 1: Rosé Pine -->
+  <g transform="translate(10, 176)">
+    <rect width="204" height="154" rx="12" fill="#191724" stroke="#34314A" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#1F1D2E"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#3E2D45"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#E0DEF4"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#908CAA" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#908CAA" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#908CAA" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#34314A"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#E0DEF4"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#908CAA" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#908CAA" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#1F1D2E"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#9CCFD8"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#EBBCBA"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#34314A" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#34314A" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#EBBCBA"/>
+    <circle cx="181" cy="73" r="3" fill="#9CCFD8"/>
+    <circle cx="183" cy="96" r="3" fill="#C4A7E7"/>
+    <text x="14" y="137" class="t-name" fill="#E0DEF4">Rosé Pine</text>
+    <circle cx="151" cy="133" r="4.5" fill="#191724" stroke="#34314A" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#1F1D2E" stroke="#34314A" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#EBBCBA"/>
+    <circle cx="190" cy="133" r="4.5" fill="#9CCFD8"/>
+  </g>
+
+  <!-- Row 2, Col 2: Gruvbox -->
+  <g transform="translate(228, 176)">
+    <rect width="204" height="154" rx="12" fill="#282828" stroke="#443F3C" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#1D2021"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#4E3929"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#EBDBB2"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#BDAE93" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#BDAE93" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#BDAE93" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#443F3C"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#EBDBB2"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#BDAE93" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#BDAE93" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#1D2021"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#8EC07C"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#FE8019"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#443F3C" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#443F3C" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#FE8019"/>
+    <circle cx="181" cy="73" r="3" fill="#8EC07C"/>
+    <circle cx="183" cy="96" r="3" fill="#FABD2F"/>
+    <text x="14" y="137" class="t-name" fill="#EBDBB2">Gruvbox</text>
+    <circle cx="151" cy="133" r="4.5" fill="#282828" stroke="#443F3C" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#1D2021" stroke="#443F3C" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#FE8019"/>
+    <circle cx="190" cy="133" r="4.5" fill="#8EC07C"/>
+  </g>
+
+  <!-- Row 2, Col 3: Solarized -->
+  <g transform="translate(446, 176)">
+    <rect width="204" height="154" rx="12" fill="#002B36" stroke="#144C5A" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#073642"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#104C66"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#EEE8D5"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#93A1A1" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#93A1A1" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#93A1A1" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#144C5A"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#EEE8D5"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#93A1A1" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#93A1A1" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#073642"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#2AA198"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#268BD2"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#144C5A" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#144C5A" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#268BD2"/>
+    <circle cx="181" cy="73" r="3" fill="#2AA198"/>
+    <circle cx="183" cy="96" r="3" fill="#B58900"/>
+    <text x="14" y="137" class="t-name" fill="#EEE8D5">Solarized</text>
+    <circle cx="151" cy="133" r="4.5" fill="#002B36" stroke="#144C5A" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#073642" stroke="#144C5A" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#268BD2"/>
+    <circle cx="190" cy="133" r="4.5" fill="#2AA198"/>
+  </g>
+
+  <!-- Row 2, Col 4: Forest -->
+  <g transform="translate(664, 176)">
+    <rect width="204" height="154" rx="12" fill="#131A16" stroke="#293930" stroke-width="1.2"/>
+    <rect x="8" y="8" width="58" height="104" rx="6" fill="#18211C"/>
+    <rect x="13" y="16" width="48" height="13" rx="3.5" fill="#1E3E2E"/>
+    <rect x="18" y="20.5" width="28" height="4" rx="2" fill="#E5EFE8"/>
+    <rect x="18" y="37" width="34" height="4" rx="2" fill="#95AD9E" opacity="0.55"/>
+    <rect x="18" y="49" width="26" height="4" rx="2" fill="#95AD9E" opacity="0.4"/>
+    <rect x="18" y="61" width="31" height="4" rx="2" fill="#95AD9E" opacity="0.3"/>
+    <rect x="70" y="12" width="1" height="96" fill="#293930"/>
+    <rect x="79" y="18" width="68" height="7" rx="3" fill="#E5EFE8"/>
+    <rect x="79" y="34" width="104" height="4" rx="2" fill="#95AD9E" opacity="0.75"/>
+    <rect x="79" y="44" width="84" height="4" rx="2" fill="#95AD9E" opacity="0.6"/>
+    <rect x="79" y="56" width="50" height="13" rx="4" fill="#19231E"/>
+    <rect x="85" y="60.5" width="38" height="4" rx="2" fill="#64DFDF"/>
+    <rect x="79" y="84" width="44" height="14" rx="5" fill="#52B788"/>
+    <line x1="164" y1="84" x2="181" y2="73" stroke="#293930" stroke-width="1.4"/>
+    <line x1="164" y1="84" x2="183" y2="96" stroke="#293930" stroke-width="1.4"/>
+    <circle cx="164" cy="84" r="4.2" fill="#52B788"/>
+    <circle cx="181" cy="73" r="3" fill="#64DFDF"/>
+    <circle cx="183" cy="96" r="3" fill="#E9C46A"/>
+    <text x="14" y="137" class="t-name" fill="#E5EFE8">Forest</text>
+    <circle cx="151" cy="133" r="4.5" fill="#131A16" stroke="#293930" stroke-width="1"/>
+    <circle cx="164" cy="133" r="4.5" fill="#18211C" stroke="#293930" stroke-width="1"/>
+    <circle cx="177" cy="133" r="4.5" fill="#52B788"/>
+    <circle cx="190" cy="133" r="4.5" fill="#64DFDF"/>
+  </g>
+</svg>

@@ -1534,39 +1534,42 @@ class ImageAndGifEditorTests(unittest.TestCase):
         self.assertIn("data:image/gif;base64,", html_frag)
 
         # Copying an image then copying pure text clears the stale image fallback
-        self.assertTrue(copy_image_to_clipboard(png_bytes, "shot"))
-        ok_text, count_text = copy_content_to_clipboard("Plain copied text", resolve_image=assets.get)
-        self.assertTrue(ok_text)
-        self.assertEqual(count_text, 0)
-        if sys.platform == "win32":
-            self.assertEqual(grab_clipboard_images(), [])
+        clip_root = self._create_gui_or_skip(lambda: __import__("tkinter").Tk())
+        try:
+            self.assertTrue(copy_image_to_clipboard(png_bytes, "shot"))
+            ok_text, count_text = copy_content_to_clipboard(
+                "Plain copied text", resolve_image=assets.get, tk_widget=clip_root
+            )
+            self.assertTrue(ok_text)
+            self.assertEqual(count_text, 0)
+            if sys.platform == "win32":
+                self.assertEqual(grab_clipboard_images(), [])
 
-        # Copying mixed text + image writes real image formats (CF_DIB/PNG) + rich HTML + clean text (no raw path!)
-        ok_mix, count_mix = copy_content_to_clipboard(
-            "Check this:\n![shot](assets/shot.png)\nDone.",
-            resolve_image=assets.get,
-        )
-        self.assertTrue(ok_mix)
-        self.assertEqual(count_mix, 1)
-        if sys.platform == "win32":
-            from PIL import ImageGrab
-            from app.UI.markdown_editor import _grab_win32_clipboard_markdown
+            # Copying mixed text + image writes real image formats (CF_DIB/PNG) + rich HTML + clean text (no raw path!)
+            ok_mix, count_mix = copy_content_to_clipboard(
+                "Check this:\n![shot](assets/shot.png)\nDone.",
+                resolve_image=assets.get,
+                tk_widget=clip_root,
+            )
+            self.assertTrue(ok_mix)
+            self.assertEqual(count_mix, 1)
+            if sys.platform == "win32":
+                from PIL import ImageGrab
+                from app.UI.markdown_editor import _grab_win32_clipboard_markdown
 
-            grabbed = ImageGrab.grabclipboard()
-            self.assertIsInstance(grabbed, Image.Image)
-            self.assertEqual(grabbed.size, (32, 24))
-            # Plain text on OS clipboard must NOT contain the raw vault image path
-            tmp_root = self._create_gui_or_skip(lambda: __import__("tkinter").Tk())
-            try:
-                os_text = tmp_root.clipboard_get()
-            finally:
-                tmp_root.destroy()
-            self.assertIn("Check this:", os_text)
-            self.assertIn("Done.", os_text)
-            self.assertNotIn("assets/shot.png", os_text)
-            self.assertNotIn("![shot]", os_text)
-            # In-app Markdown format preserves exact Markdown for pasting inside Secure Notes
-            self.assertEqual(_grab_win32_clipboard_markdown(), "Check this:\n![shot](assets/shot.png)\nDone.")
+                grabbed = ImageGrab.grabclipboard()
+                self.assertIsInstance(grabbed, Image.Image)
+                self.assertEqual(grabbed.size, (32, 24))
+                # Plain text on OS clipboard must NOT contain the raw vault image path
+                os_text = clip_root.clipboard_get()
+                self.assertIn("Check this:", os_text)
+                self.assertIn("Done.", os_text)
+                self.assertNotIn("assets/shot.png", os_text)
+                self.assertNotIn("![shot]", os_text)
+                # In-app Markdown format preserves exact Markdown for pasting inside Secure Notes
+                self.assertEqual(_grab_win32_clipboard_markdown(), "Check this:\n![shot](assets/shot.png)\nDone.")
+        finally:
+            clip_root.destroy()
 
         # Full MainView integration: Ctrl+C on selection, Copy note button, and Reading mode
         with tempfile.TemporaryDirectory() as tmp:

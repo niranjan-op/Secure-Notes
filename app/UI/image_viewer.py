@@ -864,22 +864,28 @@ class ImageViewerDialog(ctk.CTkToplevel):
             cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
             ix0, iy0, ix1, iy1 = self._img_rect
             can_pan = (ix1 - ix0) > cw or (iy1 - iy0) > ch
-            self.canvas.configure(cursor="fleur" if can_pan else "arrow")
+            try:
+                self.canvas.configure(cursor="fleur" if can_pan else "arrow")
+            except tk.TclError:
+                pass
             return
         hit = self._crop_hit_test(event.x, event.y)
         cursor_map = {
-            "nw": "size_nw_se",
-            "se": "size_nw_se",
-            "ne": "size_ne_sw",
-            "sw": "size_ne_sw",
-            "n": "size_ns",
-            "s": "size_ns",
-            "e": "size_we",
-            "w": "size_we",
+            "nw": "top_left_corner",
+            "se": "bottom_right_corner",
+            "ne": "top_right_corner",
+            "sw": "bottom_left_corner",
+            "n": "sb_v_double_arrow",
+            "s": "sb_v_double_arrow",
+            "e": "sb_h_double_arrow",
+            "w": "sb_h_double_arrow",
             "move": "fleur",
             "new": "crosshair",
         }
-        self.canvas.configure(cursor=cursor_map.get(hit or "new", "crosshair"))
+        try:
+            self.canvas.configure(cursor=cursor_map.get(hit or "new", "crosshair"))
+        except tk.TclError:
+            pass
 
     def _on_press(self, event) -> None:
         if self.crop_mode:

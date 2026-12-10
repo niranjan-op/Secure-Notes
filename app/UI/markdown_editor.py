@@ -19,6 +19,7 @@ import base64
 import binascii
 import ctypes
 import hashlib
+import html
 import io
 import re
 import sys
@@ -54,6 +55,19 @@ MAX_TABLE_IMAGE_WIDTH = 220
 MAX_TABLE_IMAGE_HEIGHT = 160
 MAX_GIF_FRAMES = 120
 MAX_MEDIA_CACHE = 48
+ZOOM_MIN = 0.5
+ZOOM_MAX = 2.5
+ZOOM_DEFAULT = 1.0
+ZOOM_STEP = 0.1
+BASE_EDITOR_FONT_SIZE = 15
+_IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
 _WIDTH_HINT_RE = re.compile(r"^(?:(.*?)\|)?(\d{2,4})(?:x(\d{2,4}))?$")
 _HTML_DATA_GIF_RE = re.compile(r'src=["\'](data:image/gif;base64,([A-Za-z0-9+/=%]+))["\']', re.IGNORECASE)
 _HTML_FILE_GIF_RE = re.compile(r'src=["\'](file:///[^"\']+?\.gif)["\']', re.IGNORECASE)
@@ -224,13 +238,330 @@ def _grab_win32_clipboard_gif() -> list[tuple[bytes, str, str]]:
 _clipboard_image_fallback: tuple[bytes, str, str] | None = None
 
 
-def copy_image_to_clipboard(raw_bytes: bytes, name_hint: str = "copied-image") -> bool:
-    """Copy an image or animated GIF's bytes onto the OS clipboard as a bitmap (and native GIF if applicable)."""
-    global _clipboard_image_fallback
-    ext = _validate_image_bytes(raw_bytes)
-    if ext is None:
+def build_cf_html(fragment: str) -> bytes:
+    """Wrap an HTML fragment in a Windows CF_HTML clipboard header with exact UTF-8 byte offsets."""
+    prefix = "<html><body>\r\n<!--StartFragment-->"
+    suffix = "<!--EndFragment-->\r\n</body></html>"
+    header_template = (
+        "Version:0.9\r\n"
+        "StartHTML:{start_html:010d}\r\n"
+        "EndHTML:{end_html:010d}\r\n"
+        "StartFragment:{start_frag:010d}\r\n"
+        "EndFragment:{end_frag:010d}\r\n"
+    )
+    sample_header = header_template.format(start_html=0, end_html=0, start_frag=0, end_frag=0).encode("ascii")
+    prefix_bytes = prefix.encode("utf-8")
+    frag_bytes = fragment.encode("utf-8")
+    suffix_bytes = suffix.encode("utf-8")
+
+    start_html = len(sample_header)
+    start_frag = start_html + len(prefix_bytes)
+    end_frag = start_frag + len(frag_bytes)
+    end_html = end_frag + len(suffix_bytes)
+
+    header = header_template.format(
+        start_html=start_html,
+        end_html=end_html,
+        start_frag=start_frag,
+        end_frag=end_frag,
+    ).encode("ascii")
+    return header + prefix_bytes + frag_bytes + suffix_bytes + b"\x00"
+
+
+def _render_inline_to_html(
+    text: str,
+    resolve_image: Callable[[str], bytes | None] | None,
+    img_counter: list[int],
+) -> str:
+    tokens = parse_inline(text)
+    if not tokens:
+        return html.escape(text)
+    parts: list[str] = []
+    pos = 0
+    for tok in tokens:
+        if tok.start > pos:
+            parts.append(html.escape(text[pos:tok.start]))
+        inner_raw = text[tok.content_start:tok.content_end]
+        if tok.kind == "image":
+            alt_text = inner_raw.split("|", 1)[0].strip() if inner_raw else ""
+            raw_bytes = resolve_image(tok.target) if (resolve_image and tok.target) else None
+            ext = _validate_image_bytes(raw_bytes) if raw_bytes else None
+            if raw_bytes and ext:
+                mime = _IMAGE_MIME_TYPES.get(ext, "image/png")
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                parts.append(
+                    f'<img src="data:{mime};base64,{b64}" alt="{html.escape(alt_text or Path(tok.target).stem)}" />'
+                )
+                img_counter[0] += 1
+            else:
+                parts.append(html.escape(alt_text or tok.target or ""))
+        else:
+            inner_html = (
+                _render_inline_to_html(inner_raw, resolve_image, img_counter)
+                if tok.children
+                else html.escape(inner_raw)
+            )
+            if tok.kind == "bold":
+                parts.append(f"<strong>{inner_html}</strong>")
+            elif tok.kind == "italic":
+                parts.append(f"<em>{inner_html}</em>")
+            elif tok.kind == "bolditalic":
+                parts.append(f"<strong><em>{inner_html}</em></strong>")
+            elif tok.kind == "strike":
+                parts.append(f"<s>{inner_html}</s>")
+            elif tok.kind == "highlight":
+                parts.append(f"<mark>{inner_html}</mark>")
+            elif tok.kind == "code":
+                parts.append(f"<code>{html.escape(inner_raw)}</code>")
+            elif tok.kind in {"link", "url"} and tok.target:
+                href = html.escape(tok.target, quote=True)
+                parts.append(f'<a href="{href}">{inner_html}</a>')
+            else:
+                parts.append(inner_html)
+        pos = tok.end
+    if pos < len(text):
+        parts.append(html.escape(text[pos:]))
+    return "".join(parts)
+
+
+def markdown_to_clipboard_html(
+    markdown_text: str,
+    resolve_image: Callable[[str], bytes | None] | None = None,
+) -> tuple[str, int]:
+    """Convert Markdown text (and any resolved vault images) into a rich HTML fragment.
+
+    Returns ``(html_fragment, embedded_image_count)``.
+    """
+    lines = markdown_text.replace("\r\n", "\n").split("\n")
+    infos = analyze_lines(lines)
+    out: list[str] = []
+    img_counter = [0]
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        info = infos[i]
+        if info.kind == "blank":
+            i += 1
+            continue
+        if info.kind == "fence":
+            code_lines: list[str] = []
+            i += 1
+            while i < n and infos[i].kind != "fence":
+                code_lines.append(lines[i])
+                i += 1
+            if i < n and infos[i].kind == "fence":
+                i += 1
+            out.append(f"<pre><code>{html.escape(chr(10).join(code_lines))}</code></pre>")
+            continue
+        if info.kind == "code":
+            code_lines = []
+            while i < n and infos[i].kind == "code":
+                code_lines.append(lines[i])
+                i += 1
+            out.append(f"<pre><code>{html.escape(chr(10).join(code_lines))}</code></pre>")
+            continue
+        if info.kind == "heading":
+            lvl = max(1, min(6, info.level))
+            body = _render_inline_to_html(line[info.content_start:], resolve_image, img_counter)
+            out.append(f"<h{lvl}>{body}</h{lvl}>")
+            i += 1
+            continue
+        if info.kind == "hr":
+            out.append("<hr/>")
+            i += 1
+            continue
+        if info.kind == "quote":
+            q_parts: list[str] = []
+            while i < n and infos[i].kind == "quote":
+                q_parts.append(_render_inline_to_html(lines[i][infos[i].content_start:], resolve_image, img_counter))
+                i += 1
+            out.append(f"<blockquote>{'<br/>'.join(q_parts)}</blockquote>")
+            continue
+        if info.kind == "list":
+            items_html: list[str] = []
+            while i < n and infos[i].kind == "list":
+                li_info = infos[i]
+                prefix = ""
+                if li_info.task is not None:
+                    prefix = "&#9745; " if li_info.task == "x" else "&#9744; "
+                body = _render_inline_to_html(lines[i][li_info.content_start:], resolve_image, img_counter)
+                items_html.append(f"<li>{prefix}{body}</li>")
+                i += 1
+            out.append(f"<ul>{''.join(items_html)}</ul>")
+            continue
+        if info.kind in {"table_header", "table_separator", "table_row"}:
+            block_id = info.block
+            t_rows: list[tuple[LineInfo, str]] = []
+            while i < n and infos[i].kind in {"table_header", "table_separator", "table_row"} and infos[i].block == block_id:
+                t_rows.append((infos[i], lines[i]))
+                i += 1
+            aligns = table_alignments(t_rows[1][1]) if len(t_rows) >= 2 else []
+            tbl_parts = ['<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;">']
+            for row_idx, (r_info, r_line) in enumerate(t_rows):
+                if r_info.kind == "table_separator":
+                    continue
+                tag = "th" if row_idx == 0 else "td"
+                cells = [r_line[s:e] for s, e in split_table_row(r_line)]
+                row_html = []
+                for col_idx, cell_text in enumerate(cells):
+                    align = aligns[col_idx] if col_idx < len(aligns) else "left"
+                    c_html = _render_inline_to_html(cell_text, resolve_image, img_counter)
+                    row_html.append(f'<{tag} style="text-align:{align};">{c_html}</{tag}>')
+                tbl_parts.append(f"<tr>{''.join(row_html)}</tr>")
+            tbl_parts.append("</table>")
+            out.append("".join(tbl_parts))
+            continue
+
+        # Paragraph
+        p_parts = [_render_inline_to_html(line, resolve_image, img_counter)]
+        i += 1
+        while i < n and infos[i].kind == "paragraph":
+            p_parts.append(_render_inline_to_html(lines[i], resolve_image, img_counter))
+            i += 1
+        out.append(f"<p>{'<br/>'.join(p_parts)}</p>")
+
+    return "".join(out), img_counter[0]
+
+
+def _write_win32_clipboard(blobs: list[tuple[int | str, bytes]]) -> bool:
+    """Atomically write one or more clipboard formats to the Windows OS clipboard."""
+    if sys.platform != "win32" or not blobs:
+        return False
+    try:
+        from ctypes import wintypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        u32.OpenClipboard.argtypes = [wintypes.HWND]
+        u32.OpenClipboard.restype = wintypes.BOOL
+        u32.EmptyClipboard.argtypes = []
+        u32.EmptyClipboard.restype = wintypes.BOOL
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = wintypes.BOOL
+        u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        u32.SetClipboardData.restype = wintypes.HANDLE
+        u32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        u32.RegisterClipboardFormatW.restype = wintypes.UINT
+        k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = wintypes.HANDLE
+        k32.GlobalLock.argtypes = [wintypes.HANDLE]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+        k32.GlobalUnlock.restype = wintypes.BOOL
+        k32.GlobalFree.argtypes = [wintypes.HANDLE]
+        k32.GlobalFree.restype = wintypes.HANDLE
+
+        def set_blob(fmt: int | str, payload: bytes) -> bool:
+            if not payload:
+                return False
+            fmt_id = u32.RegisterClipboardFormatW(fmt) if isinstance(fmt, str) else int(fmt)
+            if not fmt_id:
+                return False
+            h_mem = k32.GlobalAlloc(0x0002, len(payload))  # GMEM_MOVEABLE
+            if not h_mem:
+                return False
+            ptr = k32.GlobalLock(h_mem)
+            if not ptr:
+                k32.GlobalFree(h_mem)
+                return False
+            try:
+                ctypes.memmove(ptr, payload, len(payload))
+            finally:
+                k32.GlobalUnlock(h_mem)
+            if not u32.SetClipboardData(fmt_id, h_mem):
+                k32.GlobalFree(h_mem)
+                return False
+            return True
+
+        opened = False
+        for _ in range(5):
+            if u32.OpenClipboard(None):
+                opened = True
+                break
+        if not opened:
+            return False
+        wrote_any = False
+        try:
+            u32.EmptyClipboard()
+            for fmt, payload in blobs:
+                if set_blob(fmt, payload):
+                    wrote_any = True
+        finally:
+            u32.CloseClipboard()
+        return wrote_any
+    except OSError:
         return False
 
+
+def _read_win32_clipboard_format(fmt_name: str) -> bytes | None:
+    """Read raw bytes for a named Windows clipboard format, or None if unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        u32.OpenClipboard.argtypes = [wintypes.HWND]
+        u32.OpenClipboard.restype = wintypes.BOOL
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = wintypes.BOOL
+        u32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        u32.RegisterClipboardFormatW.restype = wintypes.UINT
+        u32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        u32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        u32.GetClipboardData.argtypes = [wintypes.UINT]
+        u32.GetClipboardData.restype = wintypes.HANDLE
+        k32.GlobalLock.argtypes = [wintypes.HANDLE]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+        k32.GlobalUnlock.restype = wintypes.BOOL
+        k32.GlobalSize.argtypes = [wintypes.HANDLE]
+        k32.GlobalSize.restype = ctypes.c_size_t
+
+        fmt_id = u32.RegisterClipboardFormatW(fmt_name)
+        if not fmt_id or not u32.IsClipboardFormatAvailable(fmt_id):
+            return None
+        if not u32.OpenClipboard(None):
+            return None
+        try:
+            handle = u32.GetClipboardData(fmt_id)
+            if not handle:
+                return None
+            size = k32.GlobalSize(handle)
+            if not size:
+                return None
+            ptr = k32.GlobalLock(handle)
+            if not ptr:
+                return None
+            try:
+                return ctypes.string_at(ptr, size)
+            finally:
+                k32.GlobalUnlock(handle)
+        finally:
+            u32.CloseClipboard()
+    except OSError:
+        return None
+
+
+def _grab_win32_clipboard_markdown() -> str | None:
+    """Return raw Markdown copied inside Secure Notes, if present on the Windows clipboard."""
+    raw = _read_win32_clipboard_format("SecureNotes/Markdown")
+    if not raw:
+        return None
+    try:
+        return raw.rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _encode_image_clipboard_blobs(raw_bytes: bytes) -> tuple[list[tuple[int | str, bytes]], str] | None:
+    """Build Windows clipboard image payloads (CF_DIB, PNG, and native GIF when applicable)."""
+    ext = _validate_image_bytes(raw_bytes)
+    if ext is None:
+        return None
     try:
         with Image.open(io.BytesIO(raw_bytes)) as im:
             im.seek(0)
@@ -240,76 +571,146 @@ def copy_image_to_clipboard(raw_bytes: bytes, name_hint: str = "copied-image") -
             bmp_buf = io.BytesIO()
             bg.save(bmp_buf, format="BMP")
             dib_bytes = bmp_buf.getvalue()[14:]
+
+            png_buf = io.BytesIO()
+            rgba.save(png_buf, format="PNG")
+            png_bytes = png_buf.getvalue()
     except (UnidentifiedImageError, OSError, ValueError):
+        return None
+
+    blobs: list[tuple[int | str, bytes]] = [
+        (8, dib_bytes),  # CF_DIB = 8
+        ("PNG", png_bytes),
+        ("image/png", png_bytes),
+    ]
+    if ext == ".gif":
+        blobs.append(("image/gif", raw_bytes))
+        blobs.append(("GIF", raw_bytes))
+    return blobs, ext
+
+
+def copy_image_to_clipboard(raw_bytes: bytes, name_hint: str = "copied-image") -> bool:
+    """Copy an image or animated GIF's bytes onto the OS clipboard as DIB, PNG, HTML (and native GIF if applicable)."""
+    global _clipboard_image_fallback
+    encoded = _encode_image_clipboard_blobs(raw_bytes)
+    if encoded is None:
         return False
+    img_blobs, ext = encoded
 
     stem = Path(name_hint).stem or ("copied-gif" if ext == ".gif" else "copied-image")
     _clipboard_image_fallback = (raw_bytes, ext, stem)
 
     if sys.platform == "win32":
-        try:
-            from ctypes import wintypes
-
-            u32 = ctypes.WinDLL("user32", use_last_error=True)
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            u32.OpenClipboard.argtypes = [wintypes.HWND]
-            u32.OpenClipboard.restype = wintypes.BOOL
-            u32.EmptyClipboard.argtypes = []
-            u32.EmptyClipboard.restype = wintypes.BOOL
-            u32.CloseClipboard.argtypes = []
-            u32.CloseClipboard.restype = wintypes.BOOL
-            u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-            u32.SetClipboardData.restype = wintypes.HANDLE
-            u32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
-            u32.RegisterClipboardFormatW.restype = wintypes.UINT
-            k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
-            k32.GlobalAlloc.restype = wintypes.HANDLE
-            k32.GlobalLock.argtypes = [wintypes.HANDLE]
-            k32.GlobalLock.restype = ctypes.c_void_p
-            k32.GlobalUnlock.argtypes = [wintypes.HANDLE]
-            k32.GlobalUnlock.restype = wintypes.BOOL
-            k32.GlobalFree.argtypes = [wintypes.HANDLE]
-            k32.GlobalFree.restype = wintypes.HANDLE
-
-            def set_clipboard_blob(fmt_id: int, payload: bytes) -> bool:
-                if not fmt_id or not payload:
-                    return False
-                h_mem = k32.GlobalAlloc(0x0002, len(payload))  # GMEM_MOVEABLE
-                if not h_mem:
-                    return False
-                ptr = k32.GlobalLock(h_mem)
-                if not ptr:
-                    k32.GlobalFree(h_mem)
-                    return False
-                try:
-                    ctypes.memmove(ptr, payload, len(payload))
-                finally:
-                    k32.GlobalUnlock(h_mem)
-                if not u32.SetClipboardData(fmt_id, h_mem):
-                    k32.GlobalFree(h_mem)
-                    return False
-                return True
-
-            opened = False
-            for _ in range(5):
-                if u32.OpenClipboard(None):
-                    opened = True
-                    break
-            if opened:
-                try:
-                    u32.EmptyClipboard()
-                    set_clipboard_blob(8, dib_bytes)  # CF_DIB = 8
-                    if ext == ".gif":
-                        for fmt_name in ("image/gif", "GIF"):
-                            fmt_id = u32.RegisterClipboardFormatW(fmt_name)
-                            if fmt_id:
-                                set_clipboard_blob(fmt_id, raw_bytes)
-                finally:
-                    u32.CloseClipboard()
-        except OSError:
-            pass
+        mime = _IMAGE_MIME_TYPES.get(ext, "image/png")
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        cf_html = build_cf_html(f'<img src="data:{mime};base64,{b64}" alt="{html.escape(stem)}" />')
+        _write_win32_clipboard([*img_blobs, ("HTML Format", cf_html)])
 
     return True
+
+
+def _single_image_token_in_text(text: str) -> InlineToken | None:
+    """If ``text`` consists solely of a single Markdown/wiki image token, return it."""
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    if len(lines) != 1:
+        return None
+    tokens = [t for t in parse_inline(lines[0]) if t.kind == "image" and t.target]
+    if len(tokens) == 1 and tokens[0].start == 0 and tokens[0].end == len(lines[0]):
+        return tokens[0]
+    return None
+
+
+def _extract_image_targets(text: str) -> list[str]:
+    """Return all Markdown/wiki image targets appearing in ``text`` in document order."""
+    targets: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        for tok in parse_inline(line):
+            if tok.kind == "image" and tok.target:
+                targets.append(tok.target)
+    return targets
+
+
+def _strip_image_markdown(text: str) -> str:
+    """Remove Markdown/wiki image tokens so plain-text clipboard never exposes raw vault asset paths."""
+    out_lines: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        img_tokens = [tok for tok in parse_inline(line) if tok.kind == "image"]
+        if not img_tokens:
+            out_lines.append(line)
+            continue
+        parts: list[str] = []
+        pos = 0
+        for tok in img_tokens:
+            if tok.start > pos:
+                parts.append(line[pos:tok.start])
+            pos = tok.end
+        if pos < len(line):
+            parts.append(line[pos:])
+        cleaned = "".join(parts)
+        if cleaned.strip():
+            out_lines.append(cleaned)
+    return "\n".join(out_lines).strip()
+
+
+def copy_content_to_clipboard(
+    text: str,
+    resolve_image: Callable[[str], bytes | None] | None = None,
+    tk_widget: tk.Misc | None = None,
+) -> tuple[bool, int]:
+    """Copy text, an image, or mixed text + images to the OS clipboard for use in external apps.
+
+    When images are present, native image formats (CF_DIB, PNG, and GIF when applicable) are written
+    alongside rich HTML (embedding all images) and clean text with raw image paths stripped.
+    Returns ``(success, image_count)``.
+    """
+    global _clipboard_image_fallback
+    if not text:
+        return False, 0
+
+    resolved_images: list[tuple[str, bytes]] = []
+    if resolve_image is not None:
+        for target in _extract_image_targets(text):
+            raw = resolve_image(target)
+            if raw and _validate_image_bytes(raw) is not None:
+                resolved_images.append((target, raw))
+
+    clean_plain = _strip_image_markdown(text)
+
+    # Pure image selection (including whitespace/list/quote wrappers with no other text)
+    if resolved_images and not clean_plain:
+        first_target, first_raw = resolved_images[0]
+        if copy_image_to_clipboard(first_raw, Path(first_target).stem or "copied-image"):
+            return True, len(resolved_images)
+
+    # Copying text (or mixed text + images) supersedes any prior in-app image-only fallback.
+    _clipboard_image_fallback = None
+
+    html_frag, img_count = markdown_to_clipboard_html(text, resolve_image)
+    plain_for_os = clean_plain if resolved_images else text
+    win_text = plain_for_os.replace("\r\n", "\n").replace("\n", "\r\n")
+    unicode_bytes = win_text.encode("utf-16-le") + b"\x00\x00"
+    cf_html_bytes = build_cf_html(html_frag)
+
+    if sys.platform == "win32":
+        blobs: list[tuple[int | str, bytes]] = []
+        if resolved_images:
+            encoded = _encode_image_clipboard_blobs(resolved_images[0][1])
+            if encoded is not None:
+                blobs.extend(encoded[0])
+            blobs.append(("SecureNotes/Markdown", text.encode("utf-8") + b"\x00"))
+        blobs.append(("HTML Format", cf_html_bytes))
+        blobs.append((13, unicode_bytes))  # CF_UNICODETEXT = 13
+        if _write_win32_clipboard(blobs):
+            return True, img_count
+
+    if tk_widget is not None:
+        try:
+            tk_widget.clipboard_clear()
+            tk_widget.clipboard_append(plain_for_os)
+            return True, img_count
+        except tk.TclError:
+            return False, 0
+    return False, 0
 
 
 def grab_clipboard_images() -> list[tuple[bytes, str, str]]:
@@ -358,8 +759,12 @@ class MarkdownEditorController:
         font_family: str = "Segoe UI",
         resolve_image: Callable[[str], bytes | None] | None = None,
         on_paste_image: Callable[[bytes, str, str], str | None] | None = None,
-        on_image_context_menu: Callable[[tk.Event, str], None] | None = None,
+        on_image_context_menu: Callable[[tk.Event, str | None], None] | None = None,
         on_copy_image: Callable[[str], None] | None = None,
+        on_copy_feedback: Callable[[str], None] | None = None,
+        on_open_image: Callable[[str], None] | None = None,
+        zoom_level: float = ZOOM_DEFAULT,
+        on_zoom_change: Callable[[float], None] | None = None,
     ):
         self.textbox = textbox
         self.widget: tk.Text = textbox._textbox
@@ -370,6 +775,10 @@ class MarkdownEditorController:
         self.on_paste_image = on_paste_image
         self.on_image_context_menu = on_image_context_menu
         self.on_copy_image = on_copy_image
+        self.on_copy_feedback = on_copy_feedback
+        self.on_open_image = on_open_image
+        self.zoom_level: float = self._clamp_zoom(zoom_level)
+        self.on_zoom_change = on_zoom_change
         self.live_preview = True  # when False (Source mode), syntax markers are never elided
         self.reading_mode = False  # when True, editing is disabled and all Markdown is rendered
         self._embedded_widgets: list[tk.Widget] = []
@@ -379,6 +788,7 @@ class MarkdownEditorController:
         self._line_tags: dict[int, set[str]] = {}
         self._last_total_lines: int = 0
         self._render_job: str | None = None
+        self._zoom_embed_job: str | None = None
         self._rendered_range: tuple[int, int] | None = None
         self._last_scroll_top: int = 1
         self._is_rendering = False
@@ -386,6 +796,85 @@ class MarkdownEditorController:
         self._bind_events()
 
     # --------------------------------------------------------------- setup
+    @staticmethod
+    def _clamp_zoom(level: float) -> float:
+        return round(max(ZOOM_MIN, min(ZOOM_MAX, float(level))), 2)
+
+    def _scale(self, value: int | float, minimum: int = 1) -> int:
+        return max(minimum, int(round(value * self.zoom_level)))
+
+    def set_zoom(self, level: float, *, notify: bool = True, immediate: bool = True) -> float:
+        """Set the note zoom scale (e.g. 1.0 = 100%) and rescale text, spacing, images and tables."""
+        new_level = self._clamp_zoom(level)
+        if abs(new_level - self.zoom_level) < 1e-4:
+            return self.zoom_level
+        self.zoom_level = new_level
+        self._configure_tags()
+        if self._embedded_widgets:
+            if immediate:
+                if self._zoom_embed_job:
+                    try:
+                        self.widget.after_cancel(self._zoom_embed_job)
+                    except tk.TclError:
+                        pass
+                    self._zoom_embed_job = None
+                self._invalidate_render_cache(clear_widgets=False)
+                self.render()
+            else:
+                if self._zoom_embed_job:
+                    try:
+                        self.widget.after_cancel(self._zoom_embed_job)
+                    except tk.TclError:
+                        pass
+                self._zoom_embed_job = self.widget.after(45, self._refresh_zoom_embeds)
+        if notify and self.on_zoom_change is not None:
+            self.on_zoom_change(self.zoom_level)
+        return self.zoom_level
+
+    def _refresh_zoom_embeds(self) -> None:
+        self._zoom_embed_job = None
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._invalidate_render_cache(clear_widgets=False)
+        self.render()
+
+    def zoom_in(self, step: float = ZOOM_STEP) -> float:
+        target = round((self.zoom_level + step) / ZOOM_STEP) * ZOOM_STEP
+        if target <= self.zoom_level:
+            target = self.zoom_level + step
+        return self.set_zoom(target)
+
+    def zoom_out(self, step: float = ZOOM_STEP) -> float:
+        target = round((self.zoom_level - step) / ZOOM_STEP) * ZOOM_STEP
+        if target >= self.zoom_level:
+            target = self.zoom_level - step
+        return self.set_zoom(target)
+
+    def reset_zoom(self) -> float:
+        return self.set_zoom(ZOOM_DEFAULT)
+
+    def handle_zoom_wheel(self, event) -> str:
+        """Handle touchpad pinch-to-zoom (Ctrl+MouseWheel on Windows) and Ctrl+Scroll."""
+        num = getattr(event, "num", None)
+        if num == 4:
+            step = ZOOM_STEP
+        elif num == 5:
+            step = -ZOOM_STEP
+        else:
+            raw_delta = float(getattr(event, "delta", 0) or 0)
+            if raw_delta == 0:
+                return "break"
+            step = max(-0.25, min(0.25, (raw_delta / 120.0) * ZOOM_STEP))
+        self.set_zoom(self.zoom_level + step, immediate=not bool(self._embedded_widgets))
+        return "break"
+
+    def _bind_zoom_wheel(self, widget: tk.Widget) -> None:
+        widget.bind("<Control-MouseWheel>", self.handle_zoom_wheel)
+        widget.bind("<Control-Button-4>", self.handle_zoom_wheel)
+        widget.bind("<Control-Button-5>", self.handle_zoom_wheel)
     def clear_media_cache(self) -> None:
         """Drop all cached PhotoImage frames and cancel active GIF timers."""
         self._cancel_gif_jobs()
@@ -445,11 +934,18 @@ class MarkdownEditorController:
         quote_bg = resolve(Colors.quote_bg)
         hi_bg = resolve(Colors.highlight)
 
+        body_size = self._scale(BASE_EDITOR_FONT_SIZE, 8)
+        code_size = self._scale(13, 7)
+        fence_size = self._scale(11, 7)
+        self.textbox.configure(font=(family, body_size))
+
         w.configure(
             selectbackground=resolve(Colors.selection),
             selectforeground=fg,
             inactiveselectbackground=resolve(Colors.active),
             insertbackground=fg,
+            spacing1=self._scale(2, 1),
+            spacing3=self._scale(4, 1),
         )
 
         # Hidden syntax markers (live preview) vs faint visible syntax (active line / source mode)
@@ -469,19 +965,19 @@ class MarkdownEditorController:
             color = sub if level == 6 else fg
             w.tag_configure(
                 f"md-h{level}",
-                font=(family, size, "bold"),
+                font=(family, self._scale(size, 9), "bold"),
                 foreground=color,
-                spacing1=sp1,
-                spacing3=sp3,
+                spacing1=self._scale(sp1, 1),
+                spacing3=self._scale(sp3, 1),
             )
 
         # Inline styles
-        w.tag_configure("md-bold", font=(family, 15, "bold"))
-        w.tag_configure("md-italic", font=(family, 15, "italic"))
-        w.tag_configure("md-bolditalic", font=(family, 15, "bold italic"))
+        w.tag_configure("md-bold", font=(family, body_size, "bold"))
+        w.tag_configure("md-italic", font=(family, body_size, "italic"))
+        w.tag_configure("md-bolditalic", font=(family, body_size, "bold italic"))
         w.tag_configure("md-strike", overstrike=True, foreground=sub)
         w.tag_configure("md-highlight", background=hi_bg, foreground=fg)
-        w.tag_configure("md-code", font=(MONO_FAMILY, 13), foreground=code_fg, background=code_bg)
+        w.tag_configure("md-code", font=(MONO_FAMILY, code_size), foreground=code_fg, background=code_bg)
         w.tag_configure("md-wikilink", foreground=primary, underline=True)
         w.tag_configure("md-link", foreground=primary, underline=True)
         w.tag_configure("md-url", foreground=primary, underline=True)
@@ -492,48 +988,64 @@ class MarkdownEditorController:
             "md-quote",
             foreground=sub,
             background=quote_bg,
-            lmargin1=18,
-            lmargin2=18,
-            spacing1=3,
-            spacing3=3,
+            lmargin1=self._scale(18, 8),
+            lmargin2=self._scale(18, 8),
+            spacing1=self._scale(3, 1),
+            spacing3=self._scale(3, 1),
         )
         w.tag_configure(
             "md-codeblock",
-            font=(MONO_FAMILY, 13),
+            font=(MONO_FAMILY, code_size),
             foreground=code_fg,
             background=code_bg,
-            lmargin1=14,
-            lmargin2=14,
-            rmargin=14,
-            spacing1=2,
-            spacing3=2,
+            lmargin1=self._scale(14, 6),
+            lmargin2=self._scale(14, 6),
+            rmargin=self._scale(14, 6),
+            spacing1=self._scale(2, 1),
+            spacing3=self._scale(2, 1),
         )
-        w.tag_configure("md-fence", font=(MONO_FAMILY, 11), foreground=faint, background=code_bg)
-        w.tag_configure("md-hr-line", foreground=resolve(Colors.border), overstrike=True, spacing1=8, spacing3=8)
+        w.tag_configure("md-fence", font=(MONO_FAMILY, fence_size), foreground=faint, background=code_bg)
+        w.tag_configure(
+            "md-hr-line",
+            foreground=resolve(Colors.border),
+            overstrike=True,
+            spacing1=self._scale(8, 2),
+            spacing3=self._scale(8, 2),
+        )
         w.tag_configure("md-task-done", overstrike=True, foreground=sub)
-        w.tag_configure("md-task-checked", foreground=primary, font=(family, 13, "bold"))
-        w.tag_configure("md-task-unchecked", foreground=sub, font=(family, 13, "bold"))
+        w.tag_configure("md-task-checked", foreground=primary, font=(family, code_size, "bold"))
+        w.tag_configure("md-task-unchecked", foreground=sub, font=(family, code_size, "bold"))
         w.tag_configure(
             "md-table-raw",
-            font=(MONO_FAMILY, 13),
+            font=(MONO_FAMILY, code_size),
             background=code_bg,
-            lmargin1=8,
-            lmargin2=8,
+            lmargin1=self._scale(8, 4),
+            lmargin2=self._scale(8, 4),
         )
 
         for level in range(6):
-            indent = 16 + level * 20
-            w.tag_configure(f"md-list-{level}", lmargin1=indent, lmargin2=indent + 14, spacing1=2, spacing3=2)
+            indent = self._scale(16 + level * 20, 8)
+            w.tag_configure(
+                f"md-list-{level}",
+                lmargin1=indent,
+                lmargin2=indent + self._scale(14, 6),
+                spacing1=self._scale(2, 1),
+                spacing3=self._scale(2, 1),
+            )
 
     def _bind_events(self) -> None:
         w = self.widget
         w.bind("<KeyRelease>", self._on_key_release, add="+")
+        w.bind("<Button-1>", self._on_widget_click, add="+")
         for seq in ("<ButtonRelease-1>", "<FocusIn>", "<FocusOut>"):
             w.bind(seq, self.queue_render, add="+")
         w.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self._bind_zoom_wheel(w)
         w.bind("<Return>", self._on_return)
         w.bind("<<Paste>>", self._on_paste)
-        w.bind("<<Copy>>", self._on_copy, add="+")
+        w.bind("<<Copy>>", self._on_copy)
+        w.bind("<Control-c>", self._on_copy)
+        w.bind("<Control-C>", self._on_copy)
 
         orig_yscroll = w.cget("yscrollcommand")
         if orig_yscroll:
@@ -557,6 +1069,13 @@ class MarkdownEditorController:
         w.tag_bind("md-task-checked", "<Button-1>", self._click_task_checkbox)
         w.tag_bind("md-task-unchecked", "<Button-1>", self._click_task_checkbox)
 
+    def _on_widget_click(self, _event=None) -> None:
+        if self.reading_mode:
+            try:
+                self.widget.focus_set()
+            except tk.TclError:
+                pass
+
     def _on_key_release(self, event=None) -> None:
         if event is not None and getattr(event, "keysym", "") in {
             "Shift_L", "Shift_R", "Control_L", "Control_R",
@@ -576,20 +1095,82 @@ class MarkdownEditorController:
             pass
 
     # --------------------------------------------------------- smart editing
+    def _emit_copy_feedback(self, message: str) -> None:
+        if self.on_copy_feedback is not None:
+            self.on_copy_feedback(message)
+
     def _on_copy(self, _event=None) -> str | None:
         w = self.widget
         if w.tag_ranges("sel"):
-            sel_text = w.get("sel.first", "sel.last").strip()
-            lines = [ln.strip() for ln in sel_text.splitlines() if ln.strip()]
-            if len(lines) == 1:
-                tokens = [t for t in parse_inline(lines[0]) if t.kind == "image" and t.target]
-                if len(tokens) == 1 and tokens[0].start == 0 and tokens[0].end == len(lines[0]):
-                    self.copy_image(tokens[0].target)
+            if self.copy_selection():
+                return "break"
             return None
         target = self.selected_or_active_image_target()
         if target and self.copy_image(target):
             return "break"
         return None
+
+    def copy_selection(self) -> bool:
+        """Copy the current selection (text, image, or text + images) to the OS clipboard."""
+        w = self.widget
+        if not w.tag_ranges("sel"):
+            target = self.selected_or_active_image_target()
+            if target:
+                return self.copy_image(target)
+            return False
+        sel_text = w.get("sel.first", "sel.last")
+        existing_targets = set(_extract_image_targets(sel_text))
+        embedded_targets: list[str] = []
+        for child in self._embedded_widgets:
+            img_target = getattr(child, "_md_image_target", None)
+            if not img_target or img_target in existing_targets:
+                continue
+            try:
+                child_idx = w.index(child)
+                if w.compare(child_idx, ">=", "sel.first") and w.compare(child_idx, "<=", "sel.last"):
+                    embedded_targets.append(img_target)
+                    existing_targets.add(img_target)
+            except tk.TclError:
+                continue
+        if embedded_targets:
+            extra_md = "\n".join(f"![image]({t})" for t in embedded_targets)
+            sel_text = f"{sel_text}\n{extra_md}" if sel_text.strip() else extra_md
+        if not sel_text:
+            return False
+        single_img = _single_image_token_in_text(sel_text)
+        if single_img is not None and self.copy_image(single_img.target):
+            return True
+        ok, img_count = copy_content_to_clipboard(sel_text, self.resolve_image, tk_widget=w)
+        if ok:
+            if img_count and not _strip_image_markdown(sel_text):
+                self._emit_copy_feedback("Copied image to clipboard")
+            elif img_count == 1:
+                self._emit_copy_feedback("Copied text and 1 image to clipboard")
+            elif img_count > 1:
+                self._emit_copy_feedback(f"Copied text and {img_count} images to clipboard")
+            else:
+                self._emit_copy_feedback("Copied text to clipboard")
+        return ok
+
+    def copy_all(self, title: str = "") -> bool:
+        """Copy the entire note (text and any embedded images) to the OS clipboard."""
+        body = self.widget.get("1.0", "end-1c")
+        clean_title = title.strip()
+        if clean_title and not body.lstrip().startswith(f"# {clean_title}"):
+            full_text = f"# {clean_title}\n\n{body}" if body.strip() else f"# {clean_title}"
+        else:
+            full_text = body
+        if not full_text.strip():
+            return False
+        ok, img_count = copy_content_to_clipboard(full_text, self.resolve_image, tk_widget=self.widget)
+        if ok:
+            if img_count == 1:
+                self._emit_copy_feedback("Copied note and 1 image to clipboard")
+            elif img_count > 1:
+                self._emit_copy_feedback(f"Copied note and {img_count} images to clipboard")
+            else:
+                self._emit_copy_feedback("Copied note to clipboard")
+        return ok
 
     def selected_or_active_image_target(self) -> str | None:
         """Return the image target for the current text selection or caret line, if any."""
@@ -654,8 +1235,50 @@ class MarkdownEditorController:
             self.on_image_context_menu(event, target)
         return "break"
 
+    def _on_media_click(self, line_no: int, col: int, target: str) -> str | None:
+        if self.on_open_image is not None and target:
+            return self._open_media_viewer(target)
+        self._focus_line(line_no, col)
+        return None
+
+    def _open_media_viewer(self, target: str) -> str:
+        if self.on_open_image is not None and target:
+            self.on_open_image(target)
+        return "break"
+
+    def focus_image_markdown(self, target: str, event=None) -> bool:
+        """Move the caret to an image's Markdown token so the user can edit its raw syntax."""
+        if self.reading_mode:
+            return False
+        ev_widget = getattr(event, "widget", None) if event is not None else None
+        loc = getattr(ev_widget, "_md_image_line", None) if ev_widget is not None else None
+        if loc is not None:
+            self._focus_line(loc[0], loc[1])
+            return True
+        try:
+            total_lines = int(self.widget.index("end-1c").split(".")[0])
+            for ln in range(1, total_lines + 1):
+                line = self.widget.get(f"{ln}.0", f"{ln}.end")
+                for tok in parse_inline(line):
+                    if tok.kind == "image" and tok.target == target:
+                        self._focus_line(ln, tok.start)
+                        return True
+        except (tk.TclError, ValueError):
+            pass
+        return False
+
     def _on_paste(self, _event=None) -> str | None:
         if self.reading_mode:
+            return "break"
+        in_app_md = _grab_win32_clipboard_markdown()
+        if in_app_md is not None:
+            w = self.widget
+            if w.tag_ranges("sel"):
+                w.delete("sel.first", "sel.last")
+            w.insert("insert", in_app_md)
+            w.see("insert")
+            self.on_modified()
+            self.render()
             return "break"
         if self.paste_from_clipboard():
             return "break"
@@ -806,6 +1429,12 @@ class MarkdownEditorController:
         if self._render_job:
             self.widget.after_cancel(self._render_job)
             self._render_job = None
+        if self._zoom_embed_job:
+            try:
+                self.widget.after_cancel(self._zoom_embed_job)
+            except tk.TclError:
+                pass
+            self._zoom_embed_job = None
         was_disabled = str(self.widget.cget("state")) == "disabled"
         if was_disabled:
             self.widget.configure(state="normal")
@@ -1138,7 +1767,9 @@ class MarkdownEditorController:
                 if bucket:
                     lbl = bucket.pop(0)
                     setattr(lbl, "_md_image_target", tok.target)
-                    lbl.bind("<Button-1>", lambda _e, ln=line_no, c=tok.start: self._focus_line(ln, c))
+                    setattr(lbl, "_md_image_line", (line_no, tok.start))
+                    lbl.bind("<Button-1>", lambda _e, ln=line_no, c=tok.start, t=tok.target: self._on_media_click(ln, c, t))
+                    lbl.bind("<Double-Button-1>", lambda _e, t=tok.target: self._open_media_viewer(t))
                     lbl.bind("<Button-3>", lambda e, t=tok.target: self._on_media_right_click(e, t))
                     if len(media.frames) > 1 and lbl not in self._gif_jobs:
                         self._schedule_gif_frame(lbl, media)
@@ -1275,7 +1906,8 @@ class MarkdownEditorController:
         if not raw:
             return None
         digest = hashlib.sha256(raw).hexdigest()[:16]
-        cache_key = (digest, max_w, max_h)
+        zoom_key = int(round(self.zoom_level * 100))
+        cache_key = (digest, max_w * 1000 + zoom_key, max_h)
         cached = self._media_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -1288,9 +1920,9 @@ class MarkdownEditorController:
                     orig_w, orig_h = img.size
                     if orig_w <= 0 or orig_h <= 0:
                         return None
-                    scale = min(1.0, max_w / orig_w, max_h / orig_h)
-                    disp_w = max(1, round(orig_w * scale))
-                    disp_h = max(1, round(orig_h * scale))
+                    base_scale = min(1.0, max_w / orig_w, max_h / orig_h)
+                    disp_w = max(1, min(1800, round(orig_w * base_scale * self.zoom_level)))
+                    disp_h = max(1, min(1800, round(orig_h * base_scale * self.zoom_level)))
                     n_frames = int(getattr(img, "n_frames", 1))
                     step = max(1, (n_frames + MAX_GIF_FRAMES - 1) // MAX_GIF_FRAMES)
                     photo_frames: list[ImageTk.PhotoImage] = []
@@ -1320,9 +1952,9 @@ class MarkdownEditorController:
                     orig_w, orig_h = transposed.size
                     if orig_w <= 0 or orig_h <= 0:
                         return None
-                    scale = min(1.0, max_w / orig_w, max_h / orig_h)
-                    disp_w = max(1, round(orig_w * scale))
-                    disp_h = max(1, round(orig_h * scale))
+                    base_scale = min(1.0, max_w / orig_w, max_h / orig_h)
+                    disp_w = max(1, min(1800, round(orig_w * base_scale * self.zoom_level)))
+                    disp_h = max(1, min(1800, round(orig_h * base_scale * self.zoom_level)))
                     rgba = transposed.convert("RGBA")
                     if (disp_w, disp_h) != (orig_w, orig_h):
                         rgba = rgba.resize((disp_w, disp_h), Image.Resampling.LANCZOS)
@@ -1361,11 +1993,14 @@ class MarkdownEditorController:
             bd=0,
             highlightthickness=1,
             highlightbackground=resolve(Colors.border),
-            cursor="arrow" if self.reading_mode else "hand2",
+            cursor="hand2",
         )
         setattr(lbl, "_md_image_target", target)
-        lbl.bind("<Button-1>", lambda _e, ln=source_line, c=source_col: self._focus_line(ln, c))
+        setattr(lbl, "_md_image_line", (source_line, source_col))
+        lbl.bind("<Button-1>", lambda _e, ln=source_line, c=source_col, t=target: self._on_media_click(ln, c, t))
+        lbl.bind("<Double-Button-1>", lambda _e, t=target: self._open_media_viewer(t))
         lbl.bind("<Button-3>", lambda e, t=target: self._on_media_right_click(e, t))
+        self._bind_zoom_wheel(lbl)
         if len(media.frames) > 1:
             self._schedule_gif_frame(lbl, media)
         return lbl
@@ -1449,8 +2084,14 @@ class MarkdownEditorController:
             tuple(tuple(r) for r in rows_data),
             self.font_family,
             self.reading_mode,
+            int(round(self.zoom_level * 100)),
         )
         return aligns, rows_data, spec
+
+    def _on_table_right_click(self, event) -> str:
+        if self.on_image_context_menu is not None:
+            self.on_image_context_menu(event, None)
+        return "break"
 
     def _create_table_widget(
         self,
@@ -1473,11 +2114,15 @@ class MarkdownEditorController:
             highlightbackground=resolve(Colors.border),
         )
         setattr(outer, "_md_spec", spec)
+        self._bind_zoom_wheel(outer)
+        outer.bind("<Button-3>", self._on_table_right_click)
         for col_idx in range(col_count):
             outer.grid_columnconfigure(col_idx, weight=1)
 
         anchor_map = {"left": "w", "center": "center", "right": "e"}
         justify_map = {"left": "left", "center": "center", "right": "right"}
+        cell_padx = self._scale(12, 4)
+        cell_pady = self._scale(6, 2)
 
         for row_idx, cells in enumerate(rows_data):
             is_header = row_idx == 0
@@ -1485,7 +2130,9 @@ class MarkdownEditorController:
             bg = resolve(Colors.table_header_bg if is_header else (Colors.bg if row_idx % 2 == 1 else Colors.table_row_bg))
             for col_idx, cell_text in enumerate(cells):
                 align = aligns[col_idx]
-                cell_frame = tk.Frame(outer, bg=bg, padx=12, pady=6)
+                cell_frame = tk.Frame(outer, bg=bg, padx=cell_padx, pady=cell_pady)
+                self._bind_zoom_wheel(cell_frame)
+                cell_frame.bind("<Button-3>", self._on_table_right_click)
                 cell_frame.grid(
                     row=row_idx,
                     column=col_idx,
@@ -1530,6 +2177,8 @@ class MarkdownEditorController:
         tokens = parse_inline(raw_cell)
         base_weight = "bold" if is_header else "normal"
         fg = resolve(Colors.text)
+        cell_font_size = self._scale(13, 7)
+        code_font_size = self._scale(12, 7)
 
         # Fast path for plain cells or single-token cells
         if not tokens:
@@ -1538,19 +2187,23 @@ class MarkdownEditorController:
                 text=raw_cell,
                 bg=bg,
                 fg=fg,
-                font=(self.font_family, 13, base_weight),
+                font=(self.font_family, cell_font_size, base_weight),
                 anchor=anchor,
                 justify=justify,
             )
             lbl.pack(fill="x", expand=True)
             for widget in (parent, lbl):
                 widget.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
+                widget.bind("<Button-3>", self._on_table_right_click)
+                self._bind_zoom_wheel(widget)
             return
 
         row = tk.Frame(parent, bg=bg)
         row.pack(anchor=anchor)
-        parent.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
-        row.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
+        for widget in (parent, row):
+            widget.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
+            widget.bind("<Button-3>", self._on_table_right_click)
+            self._bind_zoom_wheel(widget)
 
         pos = 0
         for tok in tokens:
@@ -1560,10 +2213,12 @@ class MarkdownEditorController:
                     text=raw_cell[pos:tok.start],
                     bg=bg,
                     fg=fg,
-                    font=(self.font_family, 13, base_weight),
+                    font=(self.font_family, cell_font_size, base_weight),
                 )
                 seg.pack(side="left")
                 seg.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
+                seg.bind("<Button-3>", self._on_table_right_click)
+                self._bind_zoom_wheel(seg)
 
             visible = raw_cell[tok.content_start:tok.content_end]
             if tok.kind == "image" and self.resolve_image is not None:
@@ -1599,7 +2254,7 @@ class MarkdownEditorController:
                 seg_fg = resolve(Colors.primary)
                 underline = True
 
-            font_tuple: tuple = (font_name, 12 if font_name == MONO_FAMILY else 13, font_style)
+            font_tuple: tuple = (font_name, code_font_size if font_name == MONO_FAMILY else cell_font_size, font_style)
             if underline:
                 font_tuple = (*font_tuple, "underline")
             if overstrike:
@@ -1607,6 +2262,8 @@ class MarkdownEditorController:
 
             seg = tk.Label(row, text=visible, bg=seg_bg, fg=seg_fg, font=font_tuple, padx=2 if tok.kind == "code" else 0)
             seg.pack(side="left")
+            seg.bind("<Button-3>", self._on_table_right_click)
+            self._bind_zoom_wheel(seg)
             if tok.kind == "wikilink" and tok.target:
                 seg.configure(cursor="hand2")
                 seg.bind("<Button-1>", lambda _e, t=tok.target: self.on_open_wikilink(t))
@@ -1628,8 +2285,10 @@ class MarkdownEditorController:
                 text=raw_cell[pos:],
                 bg=bg,
                 fg=fg,
-                font=(self.font_family, 13, base_weight),
+                font=(self.font_family, cell_font_size, base_weight),
             )
             tail.pack(side="left")
             tail.bind("<Button-1>", lambda _e, ln=source_line: self._focus_line(ln))
+            tail.bind("<Button-3>", self._on_table_right_click)
+            self._bind_zoom_wheel(tail)
 

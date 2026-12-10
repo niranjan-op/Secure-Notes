@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">
-      <img src="https://img.shields.io/badge/v1.5.2-Download%20Latest-4F46E5?style=for-the-badge" alt="Download v1.5.2" />
+      <img src="https://img.shields.io/badge/v1.5.3-Download%20Latest-4F46E5?style=for-the-badge" alt="Download v1.5.3" />
     </a>
   </p>
 
@@ -158,13 +158,13 @@ flowchart LR
 
 ## Download
 
-Grab the latest **`v1.5.2`** build from [**GitHub Releases**](https://github.com/niranjan-op/Secure-Notes/releases/latest):
+Grab the latest **`v1.5.3`** build from [**GitHub Releases**](https://github.com/niranjan-op/Secure-Notes/releases/latest):
 
 | Platform | Installer / Archive | Quick Start |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `SecureNotes-Setup-1.5.2-x64.exe` <br /> `NotesApp-windows-x64.zip` | Run the installer, or extract the portable `.zip` and launch `NotesApp.exe`. |
-| **macOS (Apple Silicon)** | `SecureNotes-1.5.2-macos-arm64.dmg` | Open the `.dmg` and drag **Secure Notes.app** to **Applications**. |
-| **Linux (x86_64 / amd64)** | `SecureNotes-1.5.2-linux-x86_64.AppImage` <br /> `SecureNotes-1.5.2-linux-amd64.deb` | Run `chmod +x SecureNotes-*.AppImage && ./SecureNotes-*.AppImage` or `sudo apt install ./SecureNotes-*-linux-amd64.deb`. |
+| **Windows 10 / 11 (x64)** | `SecureNotes-Setup-1.5.3-x64.exe` <br /> `NotesApp-windows-x64.zip` | Run the installer, or extract the portable `.zip` and launch `NotesApp.exe`. |
+| **macOS (Apple Silicon)** | `SecureNotes-1.5.3-macos-arm64.dmg` | Open the `.dmg` and drag **Secure Notes.app** to **Applications**. |
+| **Linux (x86_64 / amd64)** | `SecureNotes-1.5.3-linux-x86_64.AppImage` <br /> `SecureNotes-1.5.3-linux-amd64.deb` | Run `chmod +x SecureNotes-*.AppImage && ./SecureNotes-*.AppImage` or `sudo apt install ./SecureNotes-*-linux-amd64.deb`. |
 
 > [!TIP]
 > Secure Notes automatically checks GitHub Releases for new versions in the background (or on demand in **Settings → Check for updates**) and offers one-click update & restart on Windows.
@@ -279,7 +279,7 @@ python -m PyInstaller --noconfirm --clean NotesApp.spec
 <div align="center">
   <p>
     Built for people who want their notes fast, local, and truly private.<br />
-    <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">Download v1.5.2</a> &middot;
+    <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">Download v1.5.3</a> &middot;
     <a href="https://github.com/niranjan-op/Secure-Notes/issues">Report an Issue</a>
   </p>
 </div>

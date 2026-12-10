@@ -16,7 +16,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 APP_NAME = "Secure Notes"
-APP_VERSION = "1.5.2"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
+APP_VERSION = "1.5.3"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
 APP_USER_MODEL_ID = "SecureNotes.Desktop.App"
 
 _GRID = 24
@@ -321,6 +321,41 @@ def _draw(name: str, color: str) -> Image.Image:
         pen.rect(3.5, 4.5, 20.5, 19.5, radius=2.2)
         pen.circle(8.5, 9.2, 1.5)
         pen.line((4.5, 18.5), (10.5, 12.5), (14, 16), (16.5, 13.5), (19.5, 16.5))
+    elif name == "copy":
+        pen.rect(8.5, 8.5, 20, 20, radius=2.0)
+        pen.line((5.5, 15.5), (4.5, 15.5), (4, 15), (4, 5), (5, 4), (15, 4), (15.5, 4.5), (15.5, 5.5))
+    elif name == "zoom_in":
+        pen.circle(10.5, 10.5, 6.5)
+        pen.line((15.5, 15.5), (20, 20))
+        pen.line((10.5, 7.5), (10.5, 13.5))
+        pen.line((7.5, 10.5), (13.5, 10.5))
+    elif name == "zoom_out":
+        pen.circle(10.5, 10.5, 6.5)
+        pen.line((15.5, 15.5), (20, 20))
+        pen.line((7.5, 10.5), (13.5, 10.5))
+    elif name == "rotate_ccw":
+        pen.arc(4.5, 4.5, 19.5, 19.5, 230, 500)
+        pen.line((5.5, 4.5), (5.5, 9.0), (10.0, 9.0))
+    elif name == "rotate_cw":
+        pen.arc(4.5, 4.5, 19.5, 19.5, 40, 310)
+        pen.line((18.5, 4.5), (18.5, 9.0), (14.0, 9.0))
+    elif name == "crop":
+        pen.line((6.5, 3), (6.5, 16.5), (7.5, 17.5), (21, 17.5))
+        pen.line((3, 6.5), (16.5, 6.5), (17.5, 7.5), (17.5, 21))
+    elif name == "undo":
+        pen.line((9, 6), (4.5, 10.5), (9, 15))
+        pen.line((5, 10.5), (14.5, 10.5), (17.5, 11.5), (19, 14), (18.5, 17), (16, 18.5), (12, 18.5))
+    elif name == "maximize":
+        pen.line((4, 9), (4, 5), (5, 4), (9, 4))
+        pen.line((15, 4), (19, 4), (20, 5), (20, 9))
+        pen.line((20, 15), (20, 19), (19, 20), (15, 20))
+        pen.line((9, 20), (5, 20), (4, 19), (4, 15))
+    elif name == "history":
+        pen.circle(12, 12, 8.5)
+        pen.line((12, 7.5), (12, 12.2), (15.5, 14.5))
+    elif name == "reset":
+        pen.line((5.5, 5.5), (5.5, 18.5))
+        pen.line((18, 6), (10.5, 12), (18, 18), closed=True)
     elif name == "sticky":
         pen.line((5, 4), (19, 4), (20, 5), (20, 14.5), (14.5, 20), (5, 20), (4, 19), (4, 5), closed=True)
         pen.line((14.5, 20), (14.5, 15.5), (15.5, 14.5), (20, 14.5))

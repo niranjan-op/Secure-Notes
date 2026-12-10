@@ -19,15 +19,23 @@ from app.core.updater import ReleaseInfo, check_for_update, download_installer, 
 from app.core.vault import IMAGE_EXTENSIONS, DuplicateNameError, Note, Vault, safe_filename
 from .brand import APP_VERSION, icon_image, logo_image
 from .components import (
-    Dialog, confirm, field_label, icon_button, primary_button, secondary_button, text_entry,
+    Dialog, Tooltip, confirm, field_label, icon_button, primary_button, secondary_button, text_entry,
 )
 from .graph_view import KnowledgeGraphView
-from .markdown_editor import MarkdownEditorController, load_image_file
+from .image_viewer import ImageViewerDialog
+from .markdown_editor import (
+    ZOOM_DEFAULT,
+    ZOOM_MAX,
+    ZOOM_MIN,
+    MarkdownEditorController,
+    load_image_file,
+)
 from .theme_customizer import ThemeCustomizerDialog
 from .tutorial import TutorialOverlay, TutorialStep
 from .styles import (
     COLOR_THEMES,
     COLOR_THEME_LABELS,
+    FONT_FAMILY,
     Colors,
     Fonts,
     Metrics,
@@ -53,8 +61,10 @@ WELCOME_BODY = (
     "| `Ctrl+F` | Search |\n"
     "| `Ctrl+G` | Knowledge Graph view |\n"
     "| `Alt+Left / Right` | Navigate back / forward |\n"
+    "| `Ctrl+C` | Copy selected text and/or images |\n"
     "| `Ctrl+V` | Paste text, images or animated GIFs |\n"
     "| `Ctrl+Shift+I` | Insert image or GIF from disk |\n"
+    "| `Pinch / Ctrl+Scroll` | Zoom in / out on note (`Ctrl+0` resets) |\n"
     "| `Ctrl+E` | Toggle Live Preview / Source |\n"
     "| `Ctrl+R` | Toggle Reading / Editing mode |\n"
     "| `Ctrl+L` | Lock vault |\n\n"
@@ -87,6 +97,12 @@ class MainView(ctk.CTkFrame):
         self._editor_family = cf.get_preference("editor_font", EDITOR_FONTS[0])
         if self._editor_family not in EDITOR_FONTS:
             self._editor_family = EDITOR_FONTS[0]
+        try:
+            saved_zoom = float(cf.get_preference("editor_zoom", str(ZOOM_DEFAULT)))
+        except ValueError:
+            saved_zoom = ZOOM_DEFAULT
+        self._editor_zoom = round(max(ZOOM_MIN, min(ZOOM_MAX, saved_zoom)), 2)
+        self._zoom_save_job: str | None = None
         self._context_visible = True
         self._auto_collapsed = False
         self.sticky_mode = False
@@ -106,6 +122,7 @@ class MainView(ctk.CTkFrame):
         self.graph_visible: bool = False
         self.settings_dialog: Dialog | None = None
         self.theme_customizer_dialog: ThemeCustomizerDialog | None = None
+        self.image_viewer_dialog: ImageViewerDialog | None = None
         self._settings_theme_tiles: list[tuple[ctk.CTkFrame, tk.Canvas, ctk.CTkLabel, str]] = []
         self.tutorial_overlay: TutorialOverlay | None = None
         self._build()
@@ -249,44 +266,68 @@ class MainView(ctk.CTkFrame):
         self.breadcrumb = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_sub, anchor="w")
         self.breadcrumb.grid(row=0, column=2, sticky="ew")
         self.status = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_faint)
-        self.status.grid(row=0, column=3, padx=(8, 8))
+        self.status.grid(row=0, column=3, padx=(8, 4))
+        self.zoom_badge = ctk.CTkButton(
+            bar,
+            text=f"{round(self._editor_zoom * 100)}%",
+            width=46,
+            height=24,
+            corner_radius=Metrics.radius - 1,
+            fg_color=Colors.sidebar,
+            hover_color=Colors.hover,
+            border_width=1,
+            border_color=Colors.border,
+            text_color=Colors.text_sub,
+            font=Fonts.small_bold,
+            command=self.reset_zoom,
+        )
+        Tooltip(self.zoom_badge, "Note zoom · Click or press Ctrl+0 to reset")
+        self.zoom_badge.grid(row=0, column=4, padx=(0, 6))
+        if round(self._editor_zoom * 100) == 100:
+            self.zoom_badge.grid_remove()
+        self.copy_note_button = icon_button(
+            bar, "copy", self.copy_selection_or_note, "Copy selection or note  (Ctrl+C)"
+        )
+        self.copy_note_button.grid(row=0, column=5, padx=(0, 2))
         self.insert_image_button = icon_button(
             bar, "image", self.insert_image_dialog, "Insert image or GIF  (Ctrl+Shift+I)"
         )
-        self.insert_image_button.grid(row=0, column=4, padx=(0, 2))
+        self.insert_image_button.grid(row=0, column=6, padx=(0, 2))
         self.delete_button = icon_button(bar, "trash", self.delete_current_note, "Delete note")
-        self.delete_button.grid(row=0, column=5)
+        self.delete_button.grid(row=0, column=7)
         self.reading_mode_button = icon_button(
             bar, "book", self.toggle_reading_mode, "Toggle reading mode  (Ctrl+R)"
         )
-        self.reading_mode_button.grid(row=0, column=6, padx=(2, 0))
+        self.reading_mode_button.grid(row=0, column=8, padx=(2, 0))
         self.graph_button = icon_button(
             bar, "graph", self.toggle_graph_view, "Knowledge Graph  (Ctrl+G)"
         )
-        self.graph_button.grid(row=0, column=7, padx=(2, 0))
+        self.graph_button.grid(row=0, column=9, padx=(2, 0))
         self.sticky_button = icon_button(
             bar, "sticky", self.toggle_sticky_mode, "Sticky note mode  (Ctrl+Shift+S)"
         )
-        self.sticky_button.grid(row=0, column=8, padx=(2, 0))
+        self.sticky_button.grid(row=0, column=10, padx=(2, 0))
         self.pin_button = icon_button(
             bar, "pin", self.toggle_pin_window, "Pin above other windows  (Ctrl+Shift+P)"
         )
-        self.pin_button.grid(row=0, column=9, padx=(2, 0))
+        self.pin_button.grid(row=0, column=11, padx=(2, 0))
         self.context_panel_button = icon_button(
             bar, "panel_right", self.toggle_context_panel, "Toggle backlinks panel"
         )
-        self.context_panel_button.grid(row=0, column=10, padx=(2, 0))
+        self.context_panel_button.grid(row=0, column=12, padx=(2, 0))
         self._update_nav_buttons()
 
-        self.title = ctk.CTkEntry(center, placeholder_text="Untitled", font=Fonts.title, border_width=0,
-                                  fg_color="transparent", text_color=Colors.text,
-                                  placeholder_text_color=Colors.text_faint, height=48)
+        title_size = max(12, round(26 * self._editor_zoom))
+        title_height = max(32, round(48 * self._editor_zoom))
+        self.title = ctk.CTkEntry(center, placeholder_text="Untitled", font=(FONT_FAMILY, title_size, "bold"),
+                                  border_width=0, fg_color="transparent", text_color=Colors.text,
+                                  placeholder_text_color=Colors.text_faint, height=title_height)
         self.title.grid(row=1, column=0, sticky="ew", padx=(24, 28), pady=(4, 2))
         self.title.bind("<KeyRelease>", self.queue_save)
         self.title.bind("<Return>", lambda _e: (self.editor.focus_set(), "break")[1])
 
-        self.editor = ctk.CTkTextbox(center, wrap="word", font=(self._editor_family, 15), fg_color=Colors.bg,
-                                     text_color=Colors.text, border_width=0, corner_radius=0,
+        self.editor = ctk.CTkTextbox(center, wrap="word", font=(self._editor_family, max(8, round(15 * self._editor_zoom))),
+                                     fg_color=Colors.bg, text_color=Colors.text, border_width=0, corner_radius=0,
                                      scrollbar_button_color=Colors.border,
                                      scrollbar_button_hover_color=Colors.text_faint)
         self.editor.grid(row=2, column=0, sticky="nsew", padx=(24, 8), pady=(0, 12))
@@ -304,7 +345,15 @@ class MainView(ctk.CTkFrame):
             on_paste_image=self._store_pasted_image,
             on_image_context_menu=self._show_editor_context_menu,
             on_copy_image=self._on_copied_image,
+            on_copy_feedback=self._on_copy_feedback,
+            on_open_image=self.open_image_viewer,
+            zoom_level=self._editor_zoom,
+            on_zoom_change=self._on_editor_zoom_change,
         )
+        for zoom_target in (center, self.title, self.title._entry, self.editor, self.empty_hint):
+            zoom_target.bind("<Control-MouseWheel>", self._on_note_zoom_wheel)
+            zoom_target.bind("<Control-Button-4>", self._on_note_zoom_wheel)
+            zoom_target.bind("<Control-Button-5>", self._on_note_zoom_wheel)
         text.bind("<Button-3>", self._show_editor_context_menu)
         self.editor.bind("<KeyRelease>", self.queue_save)
         self.editor.bind("<KeyRelease>", self._update_empty_hint, add="+")
@@ -354,6 +403,13 @@ class MainView(ctk.CTkFrame):
             "<Control-g>": self.toggle_graph_view,
             "<Control-l>": self.lock,
             "<Control-comma>": self.show_settings,
+            "<Control-plus>": self.zoom_in,
+            "<Control-equal>": self.zoom_in,
+            "<Control-KP_Add>": self.zoom_in,
+            "<Control-minus>": self.zoom_out,
+            "<Control-KP_Subtract>": self.zoom_out,
+            "<Control-0>": self.reset_zoom,
+            "<Control-KP_0>": self.reset_zoom,
             "<Alt-Left>": self.navigate_back,
             "<Alt-Right>": self.navigate_forward,
         }
@@ -364,6 +420,8 @@ class MainView(ctk.CTkFrame):
         if self.vault is None or self.controller.focus_get() is None:
             return None
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
+            return None
+        if self.image_viewer_dialog is not None and self.image_viewer_dialog.winfo_exists():
             return None
         if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
             return None
@@ -459,13 +517,16 @@ class MainView(ctk.CTkFrame):
         self.save()
         if self.tutorial_overlay is not None and self.tutorial_overlay.active:
             self.tutorial_overlay.stop()
-        for job in (self._save_job, self._search_job, self._sticky_job):
+        for job in (self._save_job, self._search_job, self._sticky_job, self._zoom_save_job):
             if job:
                 try:
                     self.after_cancel(job)
                 except tk.TclError:
                     pass
-        self._save_job = self._search_job = self._sticky_job = None
+        self._save_job = self._search_job = self._sticky_job = self._zoom_save_job = None
+        if self.image_viewer_dialog is not None and self.image_viewer_dialog.winfo_exists():
+            self.image_viewer_dialog.close()
+        self.image_viewer_dialog = None
         if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
             self.theme_customizer_dialog.close()
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
@@ -1422,6 +1483,104 @@ class MainView(ctk.CTkFrame):
     def _on_copied_image(self, _target: str) -> None:
         self.status.configure(text="Copied image to clipboard", text_color=Colors.text_faint)
 
+    def open_image_viewer(self, target: str) -> ImageViewerDialog | None:
+        """Open ``target`` in the interactive image viewer (zoom, pan, rotate, crop, save)."""
+        if not self.vault or not target:
+            return None
+        raw = self._resolve_image_bytes(target)
+        if not raw:
+            self.status.configure(text="Could not load image", text_color=Colors.error)
+            return None
+        if self.image_viewer_dialog is not None and self.image_viewer_dialog.winfo_exists():
+            self.image_viewer_dialog.close()
+
+        def on_save_edited(new_bytes: bytes, ext: str) -> None:
+            if not self.vault:
+                return
+            self.vault.update_attachment(target, new_bytes, extension=ext)
+            self.md_controller.clear_media_cache()
+            self.md_controller._invalidate_render_cache(clear_widgets=True)
+            self.md_controller.render()
+            self.status.configure(text="Saved edited image", text_color=Colors.text_faint)
+
+        try:
+            dlg = ImageViewerDialog(
+                self,
+                raw,
+                target=target,
+                readonly=False,
+                on_save=on_save_edited,
+                on_copy=lambda: self._on_copied_image(target),
+                list_history=lambda: self.vault.attachment_history(target) if self.vault else [],
+                load_revision=lambda rev_id: self.vault.get_attachment_revision(target, rev_id) if self.vault else None,
+            )
+        except ValueError as exc:
+            self.status.configure(text=f"Could not open image: {exc}", text_color=Colors.error)
+            return None
+        self.image_viewer_dialog = dlg
+        dlg.present()
+        return dlg
+
+    def _on_copy_feedback(self, message: str) -> None:
+        self.status.configure(text=message, text_color=Colors.text_faint)
+
+    def copy_selection_or_note(self) -> bool:
+        """Copy the current editor selection (text and/or images), or the entire note if nothing is selected."""
+        if not self.vault or self.note_id is None:
+            return False
+        tb = self.editor._textbox
+        if tb.tag_ranges("sel") or self.md_controller.selected_or_active_image_target():
+            return self.md_controller.copy_selection()
+        return self.copy_current_note()
+
+    def copy_current_note(self) -> bool:
+        """Copy the entire open note (title, text, and any embedded images) to the OS clipboard."""
+        if not self.vault or self.note_id is None:
+            return False
+        return self.md_controller.copy_all(title=self.title.get())
+
+    def _on_note_zoom_wheel(self, event) -> str | None:
+        if self.vault is None or self.note_id is None or self.graph_visible:
+            return None
+        return self.md_controller.handle_zoom_wheel(event)
+
+    def zoom_in(self) -> float | None:
+        if self.vault is None or self.note_id is None or self.graph_visible:
+            return None
+        return self.md_controller.zoom_in()
+
+    def zoom_out(self) -> float | None:
+        if self.vault is None or self.note_id is None or self.graph_visible:
+            return None
+        return self.md_controller.zoom_out()
+
+    def reset_zoom(self) -> float | None:
+        if self.vault is None or self.note_id is None or self.graph_visible:
+            return None
+        return self.md_controller.reset_zoom()
+
+    def _on_editor_zoom_change(self, level: float) -> None:
+        self._editor_zoom = level
+        pct = round(level * 100)
+        title_size = max(12, round(26 * level))
+        title_height = max(32, round(48 * level))
+        self.title.configure(font=(FONT_FAMILY, title_size, "bold"), height=title_height)
+        self.zoom_badge.configure(text=f"{pct}%")
+        if pct == 100:
+            self.zoom_badge.grid_remove()
+        else:
+            self.zoom_badge.grid()
+        if self._zoom_save_job:
+            try:
+                self.after_cancel(self._zoom_save_job)
+            except tk.TclError:
+                pass
+        self._zoom_save_job = self.after(250, self._persist_editor_zoom)
+
+    def _persist_editor_zoom(self) -> None:
+        self._zoom_save_job = None
+        cf.set_preference("editor_zoom", f"{self._editor_zoom:.2f}")
+
     def _show_editor_context_menu(self, event, image_target: str | None = None) -> str:
         if not self.vault or self.note_id is None:
             return "break"
@@ -1446,9 +1605,18 @@ class MainView(ctk.CTkFrame):
         )
         if img_target:
             menu.add_command(
+                label="View / Edit image…",
+                command=lambda t=img_target: self.open_image_viewer(t),
+            )
+            menu.add_command(
                 label="Copy image",
                 command=lambda t=img_target: self.md_controller.copy_image(t),
             )
+            if not readonly:
+                menu.add_command(
+                    label="Edit image Markdown",
+                    command=lambda t=img_target, ev=event: self.md_controller.focus_image_markdown(t, ev),
+                )
             menu.add_separator()
         if not readonly:
             menu.add_command(
@@ -1462,8 +1630,16 @@ class MainView(ctk.CTkFrame):
             command=(
                 (lambda t=img_target: self.md_controller.copy_image(t))
                 if (not has_sel and img_target)
-                else (lambda: tb.event_generate("<<Copy>>"))
+                else self.md_controller.copy_selection
             ),
+        )
+        menu.add_command(
+            label="Copy note",
+            command=self.copy_current_note,
+        )
+        menu.add_command(
+            label="Select all",
+            command=lambda: (tb.tag_add("sel", "1.0", "end-1c"), tb.focus_set()),
         )
         if not readonly:
             menu.add_command(label="Paste", command=lambda: tb.event_generate("<<Paste>>"))
@@ -1820,6 +1996,9 @@ class MainView(ctk.CTkFrame):
         """Launch the comic-cloud button walkthrough from step 1."""
         if not self.vault or self.tutorial_overlay is None:
             return
+        if self.image_viewer_dialog is not None and self.image_viewer_dialog.winfo_exists():
+            self.image_viewer_dialog.close()
+        self.image_viewer_dialog = None
         if self.theme_customizer_dialog is not None and self.theme_customizer_dialog.winfo_exists():
             self.theme_customizer_dialog.close()
         if self.settings_dialog is not None and self.settings_dialog.winfo_exists():
@@ -1894,7 +2073,6 @@ class MainView(ctk.CTkFrame):
 
     def change_editor_font(self, family: str) -> None:
         self._editor_family = family
-        self.editor.configure(font=(family, 15))
         cf.set_preference("editor_font", family)
         self._apply_editor_theme()
 

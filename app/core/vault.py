@@ -35,6 +35,19 @@ BINARY_EXTENSIONS = {
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
 }
 _MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
+ATTACHMENT_HISTORY_PREFIX = ".history/"
+MAX_ATTACHMENT_HISTORY = 25
+_REV_NAME_RE = re.compile(r"^(\d{4})_(\d{8}T\d{6})")
+
+
+@dataclass(frozen=True)
+class AttachmentRevision:
+    """One saved historical snapshot of a vault image attachment."""
+
+    revision_id: str
+    index: int
+    timestamp: str
+    size_bytes: int
 
 
 def read_text_file(path: Path) -> str | None:
@@ -289,13 +302,15 @@ class Vault:
         for rec in self._db.get_all_notes():
             if rec.is_markdown or not rec.title or not rec.content:
                 continue
+            canonical = rec.title.replace("\\", "/").lstrip("/")
+            if canonical.startswith(ATTACHMENT_HISTORY_PREFIX):
+                continue
             try:
                 raw = base64.b64decode(rec.content, validate=False)
             except (binascii.Error, ValueError):
                 continue
             if not raw:
                 continue
-            canonical = rec.title.replace("\\", "/").lstrip("/")
             key = _normalize_asset_key(canonical)
             base_key = _normalize_asset_key(canonical.rsplit("/", 1)[-1])
             cache[key] = raw
@@ -385,6 +400,259 @@ class Vault:
                 except (OSError, ValueError):
                     continue
         return None
+
+    def _canonical_attachment_path(self, target: str) -> str | None:
+        stripped = (target or "").strip()
+        if not stripped or stripped.startswith("data:image/"):
+            return None
+        self._ensure_attachments_loaded()
+        key = _normalize_asset_key(stripped)
+        base_key = _normalize_asset_key(stripped.rsplit("/", 1)[-1])
+        canonical = self._attachment_paths.get(key) or self._attachment_paths.get(base_key)
+        if canonical:
+            return canonical
+        if not self.is_encrypted:
+            root_resolved = self.root_dir.resolve()
+            clean_rel = urllib.parse.unquote(stripped).replace("\\", "/").lstrip("/")
+            for candidate in (root_resolved / clean_rel, root_resolved / "assets" / Path(clean_rel).name):
+                try:
+                    resolved = candidate.resolve()
+                    resolved.relative_to(root_resolved)
+                    if resolved.is_file():
+                        return resolved.relative_to(root_resolved).as_posix()
+                except (OSError, ValueError):
+                    continue
+        return None
+
+    @staticmethod
+    def _parse_revision_meta(filename: str, fallback_index: int) -> tuple[int, str]:
+        m = _REV_NAME_RE.match(filename)
+        if not m:
+            return fallback_index, ""
+        idx = int(m.group(1))
+        raw_ts = m.group(2)
+        try:
+            dt = datetime.strptime(raw_ts, "%Y%m%dT%H%M%S")
+            ts_label = dt.strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            ts_label = raw_ts
+        return idx, ts_label
+
+    def _history_prefix_for(self, canonical: str) -> str:
+        clean = canonical.replace("\\", "/").lstrip("/")
+        return f"{ATTACHMENT_HISTORY_PREFIX}{clean}/"
+
+    def _history_dir_for(self, canonical: str) -> Path:
+        safe_name = safe_filename(Path(canonical).name) or "image"
+        return self.root_dir / "assets" / ".history" / safe_name
+
+    def _record_attachment_revision(self, canonical: str, previous_bytes: bytes) -> None:
+        """Snapshot ``previous_bytes`` into persistent vault history before overwriting an attachment."""
+        if not previous_bytes:
+            return
+        ext = Path(canonical).suffix.lower()
+        if ext not in IMAGE_EXTENSIONS:
+            ext = ".png"
+        existing = self.attachment_history(canonical)
+        next_idx = (existing[-1].index + 1) if existing else 1
+        stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        rev_filename = f"{next_idx:04d}_{stamp}{ext}"
+
+        if self.is_encrypted:
+            rev_title = f"{self._history_prefix_for(canonical)}{rev_filename}"
+            b64 = base64.b64encode(previous_bytes).decode("ascii")
+            self._db.add_note(rev_title, b64, False, -1)
+            # Prune oldest intermediate revisions (always preserving index 1 = original)
+            all_revs = self.attachment_history(canonical)
+            if len(all_revs) > MAX_ATTACHMENT_HISTORY:
+                to_drop = {r.revision_id for r in all_revs[1:len(all_revs) - MAX_ATTACHMENT_HISTORY + 1]}
+                for rec in self._db.get_all_notes():
+                    if not rec.is_markdown and rec.title.replace("\\", "/").lstrip("/") in to_drop:
+                        self._db.delete_note(rec.id)
+        else:
+            hist_dir = self._history_dir_for(canonical)
+            os.makedirs(hist_dir, exist_ok=True)
+            (hist_dir / rev_filename).write_bytes(previous_bytes)
+            all_revs = self.attachment_history(canonical)
+            if len(all_revs) > MAX_ATTACHMENT_HISTORY:
+                for rev in all_revs[1:len(all_revs) - MAX_ATTACHMENT_HISTORY + 1]:
+                    try:
+                        (hist_dir / Path(rev.revision_id).name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    def attachment_history(self, target: str) -> list[AttachmentRevision]:
+        """Return all saved previous revisions for ``target`` ordered oldest-first (index 1 = original)."""
+        canonical = self._canonical_attachment_path(target)
+        if not canonical:
+            return []
+        revisions: list[AttachmentRevision] = []
+        if self.is_encrypted:
+            prefix = self._history_prefix_for(canonical)
+            prefix_fold = prefix.casefold()
+            for rec in self._db.get_all_notes():
+                if rec.is_markdown or not rec.title or not rec.content:
+                    continue
+                rec_canon = rec.title.replace("\\", "/").lstrip("/")
+                if not rec_canon.casefold().startswith(prefix_fold):
+                    continue
+                fname = rec_canon[len(prefix):]
+                idx, ts_label = self._parse_revision_meta(fname, len(revisions) + 1)
+                approx_bytes = (len(rec.content) * 3) // 4
+                revisions.append(AttachmentRevision(
+                    revision_id=rec_canon,
+                    index=idx,
+                    timestamp=ts_label,
+                    size_bytes=approx_bytes,
+                ))
+        else:
+            hist_dir = self._history_dir_for(canonical)
+            if hist_dir.is_dir():
+                for entry in sorted(hist_dir.iterdir(), key=lambda p: p.name.casefold()):
+                    if not entry.is_file() or entry.suffix.lower() not in IMAGE_EXTENSIONS:
+                        continue
+                    idx, ts_label = self._parse_revision_meta(entry.name, len(revisions) + 1)
+                    try:
+                        size_bytes = entry.stat().st_size
+                    except OSError:
+                        size_bytes = 0
+                    revisions.append(AttachmentRevision(
+                        revision_id=f"{self._history_prefix_for(canonical)}{entry.name}",
+                        index=idx,
+                        timestamp=ts_label,
+                        size_bytes=size_bytes,
+                    ))
+        revisions.sort(key=lambda r: (r.index, r.revision_id))
+        return revisions
+
+    def get_attachment_revision(self, target: str, revision_id: str) -> bytes | None:
+        """Load the raw image bytes of one historical revision belonging to ``target``."""
+        canonical = self._canonical_attachment_path(target)
+        if not canonical or not revision_id:
+            return None
+        prefix = self._history_prefix_for(canonical)
+        clean_id = revision_id.replace("\\", "/").lstrip("/")
+        if not clean_id.casefold().startswith(prefix.casefold()):
+            return None
+
+        if self.is_encrypted:
+            for rec in self._db.get_all_notes():
+                if rec.is_markdown or not rec.title or not rec.content:
+                    continue
+                if rec.title.replace("\\", "/").lstrip("/").casefold() == clean_id.casefold():
+                    try:
+                        return base64.b64decode(rec.content, validate=False)
+                    except (binascii.Error, ValueError):
+                        return None
+            return None
+
+        hist_dir = self._history_dir_for(canonical).resolve()
+        fname = clean_id[len(prefix):]
+        try:
+            candidate = (hist_dir / fname).resolve()
+            candidate.relative_to(hist_dir)
+            if candidate.is_file():
+                return candidate.read_bytes()
+        except (OSError, ValueError):
+            return None
+        return None
+
+    def restore_attachment_revision(self, target: str, revision_id: str) -> bytes | None:
+        """Restore a historical revision as the active attachment (snapshotting current state first)."""
+        raw = self.get_attachment_revision(target, revision_id)
+        if not raw:
+            return None
+        self.update_attachment(target, raw, extension=Path(revision_id).suffix or None, record_history=True)
+        return raw
+
+    def update_attachment(
+        self,
+        target: str,
+        data: bytes,
+        extension: str | None = None,
+        *,
+        record_history: bool = True,
+    ) -> str:
+        """Overwrite an existing vault attachment with ``data`` (snapshotting previous version first)."""
+        if not data:
+            raise ValueError("Attachment data is empty.")
+        stripped = (target or "").strip()
+        if not stripped or stripped.startswith("data:image/"):
+            return self.save_attachment(data, extension or ".png", "edited-image")
+
+        cache = self._ensure_attachments_loaded()
+        key = _normalize_asset_key(stripped)
+        base_key = _normalize_asset_key(stripped.rsplit("/", 1)[-1])
+        canonical = self._attachment_paths.get(key) or self._attachment_paths.get(base_key)
+        previous_bytes: bytes | None = None
+
+        if self.is_encrypted:
+            matched_rec = None
+            for rec in self._db.get_all_notes():
+                if rec.is_markdown or not rec.title:
+                    continue
+                rec_canon = rec.title.replace("\\", "/").lstrip("/")
+                if rec_canon.startswith(ATTACHMENT_HISTORY_PREFIX):
+                    continue
+                rec_key = _normalize_asset_key(rec_canon)
+                rec_base = _normalize_asset_key(rec_canon.rsplit("/", 1)[-1])
+                if rec_key == key or rec_base == base_key or (canonical and rec_canon == canonical):
+                    matched_rec = rec
+                    canonical = rec_canon
+                    break
+            if matched_rec is None:
+                return self.save_attachment(data, extension or Path(stripped).suffix or ".png", Path(stripped).stem)
+            if record_history and matched_rec.content:
+                try:
+                    previous_bytes = base64.b64decode(matched_rec.content, validate=False)
+                except (binascii.Error, ValueError):
+                    previous_bytes = None
+            if record_history and previous_bytes and previous_bytes != data:
+                self._record_attachment_revision(canonical, previous_bytes)
+            b64 = base64.b64encode(data).decode("ascii")
+            self._db.update_note(matched_rec.id, canonical, b64, False, -1)
+        else:
+            root_resolved = self.root_dir.resolve()
+            dest: Path | None = None
+            candidates = []
+            if canonical:
+                candidates.append(root_resolved / canonical)
+            clean_rel = urllib.parse.unquote(stripped).replace("\\", "/").lstrip("/")
+            candidates.append(root_resolved / clean_rel)
+            candidates.append(root_resolved / "assets" / Path(clean_rel).name)
+            for candidate in candidates:
+                try:
+                    resolved = candidate.resolve()
+                    resolved.relative_to(root_resolved)
+                    if resolved.is_file():
+                        dest = resolved
+                        canonical = resolved.relative_to(root_resolved).as_posix()
+                        break
+                except (OSError, ValueError):
+                    continue
+            if dest is None:
+                return self.save_attachment(data, extension or Path(stripped).suffix or ".png", Path(stripped).stem)
+            if record_history:
+                try:
+                    previous_bytes = dest.read_bytes()
+                except OSError:
+                    previous_bytes = None
+                if previous_bytes and previous_bytes != data and canonical:
+                    self._record_attachment_revision(canonical, previous_bytes)
+            dest.write_bytes(data)
+
+        assert canonical is not None
+        norm_key = _normalize_asset_key(canonical)
+        c_base_key = _normalize_asset_key(canonical.rsplit("/", 1)[-1])
+        cache[norm_key] = data
+        cache[c_base_key] = data
+        cache[key] = data
+        self._attachment_paths[norm_key] = canonical
+        self._attachment_paths[c_base_key] = canonical
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        ext = (extension or Path(canonical).suffix or ".png").lower()
+        self._attachment_paths[f"sha256:{digest}{ext}"] = canonical
+        return canonical
 
     def folders(self):
         if not self.is_encrypted:
@@ -651,6 +919,9 @@ class Vault:
             imported = skipped = 0
             for note in source_notes:
                 if not note.is_markdown:
+                    raw_title = (note.title or "").replace("\\", "/").lstrip("/")
+                    if raw_title.startswith(ATTACHMENT_HISTORY_PREFIX):
+                        continue
                     norm_title = _normalize_asset_key(note.title)
                     if norm_title and norm_title not in existing_assets and note.content:
                         if self.is_encrypted:

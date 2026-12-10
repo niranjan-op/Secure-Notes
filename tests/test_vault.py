@@ -1468,6 +1468,414 @@ class ImageAndGifEditorTests(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_copy_text_images_and_mixed_content_to_clipboard(self) -> None:
+        import io
+        import re
+        import sys
+        import tempfile
+        from PIL import Image
+        from app.UI.brand import icon_image
+        from app.UI.markdown_editor import (
+            build_cf_html,
+            copy_content_to_clipboard,
+            copy_image_to_clipboard,
+            grab_clipboard_images,
+            markdown_to_clipboard_html,
+        )
+        from main import MainApp
+
+        # Verify the new copy toolbar icon renders cleanly
+        self.assertIsNotNone(icon_image("copy", 16))
+
+        # Verify CF_HTML byte offsets are exact even with multi-byte UTF-8 characters
+        cf_bytes = build_cf_html("<p>Hello — Café 🚀</p>")
+        self.assertTrue(cf_bytes.endswith(b"\x00"))
+        cf_str = cf_bytes[:-1].decode("utf-8")
+        offsets = {
+            m.group(1): int(m.group(2))
+            for m in re.finditer(r"(StartHTML|EndHTML|StartFragment|EndFragment):(\d{10})", cf_str)
+        }
+        self.assertEqual(cf_bytes[offsets["StartHTML"]:offsets["StartHTML"] + 6], b"<html>")
+        self.assertEqual(cf_bytes[offsets["EndHTML"] - 7:offsets["EndHTML"]], b"</html>")
+        self.assertEqual(
+            cf_bytes[offsets["StartFragment"]:offsets["EndFragment"]].decode("utf-8"),
+            "<p>Hello — Café 🚀</p>",
+        )
+
+        # Build PNG and GIF fixtures
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (32, 24), (60, 120, 240, 200)).save(png_buf, format="PNG")
+        png_bytes = png_buf.getvalue()
+
+        gif_buf = io.BytesIO()
+        Image.new("RGBA", (20, 20), (255, 40, 40, 255)).save(
+            gif_buf,
+            format="GIF",
+            save_all=True,
+            append_images=[Image.new("RGBA", (20, 20), (40, 255, 40, 255))],
+            duration=70,
+            loop=0,
+        )
+        gif_bytes = gif_buf.getvalue()
+        assets = {"assets/shot.png": png_bytes, "assets/anim.gif": gif_bytes}
+
+        md_doc = (
+            "# Spec\n\n"
+            "Summary with **bold** and `code`.\n\n"
+            "![shot](assets/shot.png)\n"
+            "![anim](assets/anim.gif)\n"
+        )
+        html_frag, img_count = markdown_to_clipboard_html(md_doc, resolve_image=assets.get)
+        self.assertEqual(img_count, 2)
+        self.assertIn("<h1>Spec</h1>", html_frag)
+        self.assertIn("<strong>bold</strong>", html_frag)
+        self.assertIn("<code>code</code>", html_frag)
+        self.assertIn("data:image/png;base64,", html_frag)
+        self.assertIn("data:image/gif;base64,", html_frag)
+
+        # Copying an image then copying pure text clears the stale image fallback
+        self.assertTrue(copy_image_to_clipboard(png_bytes, "shot"))
+        ok_text, count_text = copy_content_to_clipboard("Plain copied text", resolve_image=assets.get)
+        self.assertTrue(ok_text)
+        self.assertEqual(count_text, 0)
+        if sys.platform == "win32":
+            self.assertEqual(grab_clipboard_images(), [])
+
+        # Copying mixed text + image writes real image formats (CF_DIB/PNG) + rich HTML + clean text (no raw path!)
+        ok_mix, count_mix = copy_content_to_clipboard(
+            "Check this:\n![shot](assets/shot.png)\nDone.",
+            resolve_image=assets.get,
+        )
+        self.assertTrue(ok_mix)
+        self.assertEqual(count_mix, 1)
+        if sys.platform == "win32":
+            from PIL import ImageGrab
+            from app.UI.markdown_editor import _grab_win32_clipboard_markdown
+
+            grabbed = ImageGrab.grabclipboard()
+            self.assertIsInstance(grabbed, Image.Image)
+            self.assertEqual(grabbed.size, (32, 24))
+            # Plain text on OS clipboard must NOT contain the raw vault image path
+            tmp_root = self._create_gui_or_skip(lambda: __import__("tkinter").Tk())
+            try:
+                os_text = tmp_root.clipboard_get()
+            finally:
+                tmp_root.destroy()
+            self.assertIn("Check this:", os_text)
+            self.assertIn("Done.", os_text)
+            self.assertNotIn("assets/shot.png", os_text)
+            self.assertNotIn("![shot]", os_text)
+            # In-app Markdown format preserves exact Markdown for pasting inside Secure Notes
+            self.assertEqual(_grab_win32_clipboard_markdown(), "Check this:\n![shot](assets/shot.png)\nDone.")
+
+        # Full MainView integration: Ctrl+C on selection, Copy note button, and Reading mode
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                cf.create_filesystem_vault("CopyVault", parent_dir=Path(tmp) / "CopyRoot")
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": "CopyVault", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                rel_png = mv.vault.save_attachment(png_bytes, ".png", "diagram")
+                nid = mv.vault.create_note("Copy Test", f"Intro text\n\n![diagram]({rel_png})\n\nOutro text")
+                mv._reload()
+                mv.open_note(nid)
+                app.update_idletasks()
+
+                # Selecting only the image markdown line and triggering _on_copy returns 'break' and copies image
+                tb = mv.editor._textbox
+                tb.tag_remove("sel", "1.0", "end")
+                tb.tag_add("sel", "3.0", "3.end")
+                self.assertEqual(mv.md_controller._on_copy(), "break")
+                self.assertIn("Copied image", mv.status.cget("text"))
+
+                # Selecting text + image copies both and reports image count
+                tb.tag_remove("sel", "1.0", "end")
+                tb.tag_add("sel", "1.0", "5.end")
+                self.assertEqual(mv.md_controller._on_copy(), "break")
+                self.assertIn("1 image", mv.status.cget("text"))
+
+                # Copy note button copies entire note when nothing is selected
+                tb.tag_remove("sel", "1.0", "end")
+                tb.mark_set("insert", "1.0")
+                self.assertTrue(mv.copy_selection_or_note())
+                self.assertIn("Copied note", mv.status.cget("text"))
+                self.assertIn("1 image", mv.status.cget("text"))
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_note_zoom_touchpad_pinch_shortcuts_and_scaling(self) -> None:
+        import io
+        import tempfile
+        from types import SimpleNamespace
+        from PIL import Image
+        from app.UI.markdown_editor import ZOOM_MAX, ZOOM_MIN
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                cf.create_filesystem_vault("ZoomVault", parent_dir=Path(tmp) / "ZoomRoot")
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": "ZoomVault", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                png_buf = io.BytesIO()
+                Image.new("RGBA", (120, 80), (40, 140, 220, 255)).save(png_buf, format="PNG")
+                rel_png = mv.vault.save_attachment(png_buf.getvalue(), ".png", "chart")
+
+                nid = mv.vault.create_note(
+                    "Zoom Note",
+                    f"# Heading\n\nBody text\n\n![chart]({rel_png})\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+                )
+                mv._reload()
+                mv.open_note(nid)
+                mv.editor._textbox.mark_set("insert", "3.0")
+                mv.md_controller.render()
+                app.update_idletasks()
+
+                ctrl = mv.md_controller
+                self.assertAlmostEqual(ctrl.zoom_level, 1.0, places=2)
+                self.assertFalse(bool(mv.zoom_badge.grid_info()))
+
+                base_img_lbl = next(w for w in ctrl._embedded_widgets if getattr(w, "_md_image_target", None))
+                base_media_w = base_img_lbl.winfo_reqwidth()
+
+                # Simulate precision touchpad pinch-out (fractional Ctrl+MouseWheel deltas)
+                self.assertEqual(ctrl.handle_zoom_wheel(SimpleNamespace(delta=60)), "break")
+                self.assertAlmostEqual(ctrl.zoom_level, 1.05, places=2)
+                self.assertEqual(ctrl.handle_zoom_wheel(SimpleNamespace(delta=60)), "break")
+                self.assertAlmostEqual(ctrl.zoom_level, 1.10, places=2)
+
+                # Zoom in to 150% and verify fonts, title, zoom badge, and embedded image all scale up
+                ctrl.set_zoom(1.5, immediate=True)
+                app.update_idletasks()
+                self.assertAlmostEqual(ctrl.zoom_level, 1.5, places=2)
+                self.assertEqual(mv.zoom_badge.cget("text"), "150%")
+                self.assertTrue(bool(mv.zoom_badge.grid_info()))
+                self.assertGreater(mv.title.cget("font")[1], 26)
+                self.assertGreater(mv.editor.cget("font")[1], 15)
+
+                zoomed_img_lbl = next(w for w in ctrl._embedded_widgets if getattr(w, "_md_image_target", None))
+                self.assertGreater(zoomed_img_lbl.winfo_reqwidth(), base_media_w)
+
+                # Changing editor font preserves active zoom scale
+                mv.change_editor_font("Georgia")
+                self.assertEqual(mv.editor.cget("font")[0], "Georgia")
+                self.assertEqual(mv.editor.cget("font")[1], round(15 * 1.5))
+
+                # Clamping at upper and lower bounds
+                self.assertEqual(ctrl.set_zoom(10.0), ZOOM_MAX)
+                self.assertEqual(ctrl.set_zoom(0.05), ZOOM_MIN)
+
+                # Clicking zoom badge resets back to 100% and hides the badge
+                mv.zoom_badge.invoke()
+                self.assertAlmostEqual(ctrl.zoom_level, 1.0, places=2)
+                self.assertFalse(bool(mv.zoom_badge.grid_info()))
+
+                # Persist zoom preference
+                ctrl.set_zoom(1.3, immediate=True)
+                mv._persist_editor_zoom()
+                self.assertEqual(cf.get_preference("editor_zoom"), "1.30")
+            finally:
+                app.destroy()
+                cf.base_path = old_base
+
+    def test_image_viewer_zoom_rotate_crop_and_vault_persistence(self) -> None:
+        import io
+        import tempfile
+        from types import SimpleNamespace
+        from PIL import Image
+        from app.UI.brand import icon_image
+        from app.UI.image_viewer import ImageEditSession
+        from main import MainApp
+
+        # Verify all new viewer toolbar icons render cleanly and reset differs from rotate_cw
+        from app.UI.brand import APP_VERSION, _draw
+
+        for icon_name in ("zoom_in", "zoom_out", "rotate_ccw", "rotate_cw", "crop", "undo", "maximize", "history", "reset"):
+            self.assertIsNotNone(icon_image(icon_name, 16))
+        self.assertNotEqual(
+            _draw("reset", "#FFFFFF").tobytes(),
+            _draw("rotate_cw", "#FFFFFF").tobytes(),
+        )
+        self.assertEqual(APP_VERSION, "1.5.3")
+
+        # 1. Pure ImageEditSession transforms on static PNG
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (160, 100), (30, 120, 210, 255)).save(png_buf, format="PNG")
+        png_bytes = png_buf.getvalue()
+
+        sess = ImageEditSession(png_bytes, "photo.png")
+        self.assertEqual(sess.size, (160, 100))
+        self.assertFalse(sess.modified)
+        sess.rotate_right()
+        self.assertEqual(sess.size, (100, 160))
+        self.assertTrue(sess.modified)
+        self.assertTrue(sess.crop((10, 20, 90, 120)))
+        self.assertEqual(sess.size, (80, 100))
+        self.assertTrue(sess.undo())
+        self.assertEqual(sess.size, (100, 160))
+        self.assertTrue(sess.reset())
+        self.assertEqual(sess.size, (160, 100))
+        self.assertFalse(sess.modified)
+
+        # 2. Pure ImageEditSession transforms on multi-frame animated GIF preserve animation
+        gif_buf = io.BytesIO()
+        f1 = Image.new("RGBA", (80, 50), (255, 0, 0, 255))
+        f2 = Image.new("RGBA", (80, 50), (0, 255, 0, 255))
+        f1.save(gif_buf, format="GIF", save_all=True, append_images=[f2], duration=75, loop=0)
+        gif_sess = ImageEditSession(gif_buf.getvalue(), "anim.gif")
+        self.assertTrue(gif_sess.is_animated)
+        gif_sess.rotate_left()
+        self.assertEqual(gif_sess.size, (50, 80))
+        self.assertTrue(gif_sess.crop((5, 10, 45, 70)))
+        out_gif, out_ext = gif_sess.export_bytes()
+        self.assertEqual(out_ext, ".gif")
+        with Image.open(io.BytesIO(out_gif)) as checked_gif:
+            self.assertEqual(checked_gif.size, (40, 60))
+            self.assertTrue(getattr(checked_gif, "is_animated", False))
+            self.assertEqual(getattr(checked_gif, "n_frames", 1), 2)
+
+        # 3. Vault.update_attachment on encrypted SQLCipher vault + GUI ImageViewerDialog flow on filesystem vault
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                # Encrypted vault update_attachment persistence
+                cf.update_config("EncImgVault")
+                self.assertTrue(cf.create_db("pw-img", "EncImgVault"))
+                enc_v = Vault("EncImgVault", "pw-img")
+                try:
+                    rel_enc = enc_v.save_attachment(png_bytes, ".png", "diagram")
+                    rotated_sess = ImageEditSession(png_bytes, "diagram.png")
+                    rotated_sess.rotate_right()
+                    rotated_bytes, rot_ext = rotated_sess.export_bytes()
+                    updated_path = enc_v.update_attachment(rel_enc, rotated_bytes, extension=rot_ext)
+                    self.assertEqual(updated_path, rel_enc)
+                finally:
+                    enc_v.close()
+                enc_v2 = Vault("EncImgVault", "pw-img")
+                try:
+                    reloaded = enc_v2.get_attachment(rel_enc)
+                    self.assertIsNotNone(reloaded)
+                    with Image.open(io.BytesIO(reloaded)) as im:
+                        self.assertEqual(im.size, (100, 160))
+                    # History persisted across vault reopen and excluded from notes()/attachments()
+                    enc_hist = enc_v2.attachment_history(rel_enc)
+                    self.assertEqual(len(enc_hist), 1)
+                    self.assertEqual(enc_v2.notes(), [])
+                    self.assertEqual(set(enc_v2.attachments().keys()), {rel_enc})
+                    orig_rev = enc_v2.get_attachment_revision(rel_enc, enc_hist[0].revision_id)
+                    self.assertIsNotNone(orig_rev)
+                    with Image.open(io.BytesIO(orig_rev)) as orig_im:
+                        self.assertEqual(orig_im.size, (160, 100))
+                finally:
+                    enc_v2.close()
+
+                # GUI ImageViewerDialog zoom, rotate, crop, and Save to vault
+                cf.create_filesystem_vault("ViewerVault", parent_dir=Path(tmp) / "ViewerRoot")
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": "ViewerVault", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                rel_png = mv.vault.save_attachment(png_bytes, ".png", "sample")
+                nid = mv.vault.create_note("Viewer Test", f"![sample]({rel_png})\n")
+                mv._reload()
+                mv.open_note(nid)
+                app.update_idletasks()
+
+                dlg = mv.open_image_viewer(rel_png)
+                self.assertIsNotNone(dlg)
+                self.assertTrue(dlg.winfo_exists())
+                self.assertEqual(dlg.session.size, (160, 100))
+
+                # Zoom in / out / wheel zoom
+                z0 = dlg.set_zoom(1.0)
+                self.assertGreater(dlg.zoom_in(), z0)
+                self.assertEqual(dlg._on_wheel(SimpleNamespace(delta=120, x=100, y=100)), "break")
+                self.assertGreater(dlg.zoom, z0)
+
+                # Rotate + interactive crop + Save back to vault
+                dlg.rotate_right()
+                self.assertEqual(dlg.session.size, (100, 160))
+                dlg.enter_crop_mode()
+                self.assertTrue(dlg.crop_mode)
+                dlg.crop_rect_img = [10.0, 20.0, 90.0, 120.0]
+                self.assertTrue(dlg.apply_crop())
+                self.assertFalse(dlg.crop_mode)
+                self.assertEqual(dlg.session.size, (80, 100))
+
+                self.assertTrue(dlg.save_to_note())
+                self.assertFalse(dlg.session.modified)
+                saved_bytes = mv.vault.get_attachment(rel_png)
+                self.assertIsNotNone(saved_bytes)
+                with Image.open(io.BytesIO(saved_bytes)) as saved_im:
+                    self.assertEqual(saved_im.size, (80, 100))
+
+                # Copy current image from viewer
+                self.assertTrue(dlg.copy_current_image())
+                dlg.close()
+                self.assertFalse(dlg.winfo_exists())
+
+                # Clicking an embedded image in Editing mode opens the viewer directly (not raw markdown)
+                mv.editor._textbox.mark_set("insert", "2.0")
+                mv.md_controller.render()
+                self.assertEqual(mv.md_controller._on_media_click(1, 0, rel_png), "break")
+                self.assertIsNotNone(mv.image_viewer_dialog)
+                self.assertTrue(mv.image_viewer_dialog.winfo_exists())
+                mv.image_viewer_dialog.close()
+
+                # Opening the viewer from Reading mode still allows saving image edits
+                mv.set_reading_mode(True, announce=False)
+                dlg_read = mv.open_image_viewer(rel_png)
+                self.assertIsNotNone(dlg_read)
+                self.assertFalse(dlg_read.readonly)
+                dlg_read.rotate_left()
+                self.assertEqual(str(dlg_read.save_btn.cget("state")), "normal")
+                self.assertTrue(dlg_read.save_to_note())
+                # Two saved edits -> history holds Original (160x100) + previous saved edit (80x100)
+                hist = mv.vault.attachment_history(rel_png)
+                self.assertEqual(len(hist), 2)
+                self.assertEqual(str(dlg_read.history_btn.cget("state")), "normal")
+                # Rewind to previous edit recovers 80x100
+                self.assertTrue(dlg_read.rewind_previous(save_now=False))
+                self.assertEqual(dlg_read.session.size, (80, 100))
+                self.assertTrue(dlg_read.session.modified)
+                # Undo reverts rewind, then Reset with no unsaved edits loads Original (160x100)
+                self.assertTrue(dlg_read.undo_edit())
+                self.assertFalse(dlg_read.session.modified)
+                self.assertTrue(dlg_read.reset_edits())
+                self.assertEqual(dlg_read.session.size, (160, 100))
+                self.assertTrue(dlg_read.save_to_note())
+                with Image.open(io.BytesIO(mv.vault.get_attachment(rel_png))) as restored_im:
+                    self.assertEqual(restored_im.size, (160, 100))
+                dlg_read.close()
+                mv.set_reading_mode(False, announce=False)
+            finally:
+                app.destroy()
+                gc.collect()
+                cf.base_path = old_base
+
 
 if __name__ == "__main__":
     unittest.main()

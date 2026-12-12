@@ -64,7 +64,9 @@ Most note apps force a bad trade-off: **cloud tools** hold your private thoughts
 
 - **Hybrid Live Preview**: Headings, **bold**, *italic*, `==highlights==`, inline `code`, blockquotes, and task lists format cleanly off the cursor line while keeping raw Markdown one click away (`Ctrl+E`).
 - **Interactive GFM Tables & Tasks**: Edit aligned Markdown tables inside embedded grids and check off `- [ ]` tasks directly.
-- **Images & Animated GIFs**: Paste from clipboard (`Ctrl+V`) or upload from disk (`Ctrl+Shift+I`), stored encrypted inside your vault or in `assets/`. Right-click any image to copy it back out.
+- **Images, Animated GIFs & Built-in Editor**: Paste from clipboard (`Ctrl+V`) or upload from disk (`Ctrl+Shift+I`), stored encrypted inside your vault or in `assets/`. **Click any image** to open the in-app **Image Viewer & Editor** — zoom, pan, rotate 90°, interactively crop with rule-of-thirds guides, save directly back to your vault, and **rewind to any previous saved edit or the original image** via persistent edit history (`H`).
+- **Rich Text & Image Clipboard Copy (`Ctrl+C`)**: Copy selected text, standalone images, or mixed notes (text + images) directly to the OS clipboard as real images (`CF_DIB` / `PNG` / `GIF`), formatted HTML with embedded images, and clean plain text (never leaking raw vault asset paths) — ready to paste into Word, Docs, Gmail, WhatsApp, Discord, Slack, or Paint.
+- **Browser-Style Note Zoom**: Pinch on your touchpad (`Ctrl+Scroll`) or press `Ctrl++` / `Ctrl+-` / `Ctrl+0` to smoothly scale headings, body text, tables, and embedded images (`50%`–`250%`) with a quick-reset zoom badge in the toolbar.
 - **Distraction-Free Reading & History**: Lock editing into clean Reading mode (`Ctrl+R`) and jump through `[[Wiki Links]]` with browser-style `Alt+Left` / `Alt+Right` history.
 
 ---
@@ -215,7 +217,12 @@ python -m venv .venv
 | `Ctrl+S` | Save now (650 ms autosave) | `Ctrl+Shift+P` | Pin window above others |
 | `Ctrl+E` | Live Preview / Source | `Ctrl+Shift+I` | Insert image or GIF |
 | `Ctrl+R` | Reading / Editing mode | `Ctrl+,` | Open Settings |
-| `Ctrl+V` | Paste text / image / GIF | `Ctrl+L` | Save & Lock vault |
+| `Ctrl+C` | Copy text, images, or both | `Ctrl+L` | Save & Lock vault |
+| `Ctrl+V` | Paste text / image / GIF | `Pinch` / `Ctrl+Scroll` | Zoom note (`50%`–`250%`) |
+| `Ctrl++` / `Ctrl+-` | Zoom note in / out | `Ctrl+0` | Reset note zoom to `100%` |
+
+> [!NOTE]
+> Inside the **Image Viewer & Editor** (click any image in a note): use `Scroll` / `Pinch` / `+` / `-` to zoom, `0` to fit, `R` / `Shift+R` to rotate 90°, `C` to crop, `Ctrl+Z` to undo, `H` to rewind previous saved edits, `Ctrl+C` to copy, and `Ctrl+S` to save back to the vault.
 
 ---
 
@@ -224,7 +231,8 @@ python -m venv .venv
 | Area | Status | Notes |
 | :--- | :---: | :--- |
 | Encrypted SQLCipher + local folder vaults | ✅ Shipped | Multi-vault isolation, read-only DB merge, `.zip` export |
-| Live Preview, GFM tables, images & GIFs | ✅ Shipped | Clipboard paste, embedded grids, Reading mode |
+| Live Preview, GFM tables, images & GIFs | ✅ Shipped | Clipboard paste/copy (text + images), note zoom, embedded grids, Reading mode |
+| Built-in Image Viewer, Editor & History | ✅ Shipped | Zoom, pan, rotate, interactive crop, persistent edit history & rewind |
 | Constellation Knowledge Graph | ✅ Shipped | Barnes-Hut physics, anti-aliased nodes, Forces & Refresh |
 | 8 built-in themes + Custom Palette Editor | ✅ Shipped | Live preview, Light/Dark auto-match, saved presets |
 | Sticky Note mode & onboarding tour | ✅ Shipped | Works from fullscreen/maximized, in-app update prompt |
@@ -252,13 +260,15 @@ Secure-Notes/
 │       ├── setup_view.py        # New encrypted or local-folder vault creation view
 │       ├── login_view.py        # Master password unlock view
 │       ├── main_view.py         # Three-pane workspace (tree, editor, backlinks, sticky mode)
-│       ├── markdown_editor.py   # Live-preview controller, embedded media & interactive GFM tables
+│       ├── markdown_editor.py   # Live-preview controller, note zoom, rich clipboard copy & GFM tables
+│       ├── image_viewer.py      # Interactive image viewer/editor (zoom, pan, rotate, crop, edit rewind)
 │       ├── graph_view.py        # Force-directed Knowledge Graph (Barnes-Hut, anti-aliased sprites, Forces)
 │       └── tutorial.py          # Interactive comic-cloud onboarding walkthrough
 ├── extensions/
 │   └── secure_storage.cpp       # C++ pybind11 + SQLCipher + OpenSSL storage extension
 ├── packaging/                   # Inno Setup script & PyInstaller build config
-└── tests/                       # 36 unit, GUI & encrypted storage integration tests
+├── RELEASE_NOTES.md             # Release notes published with GitHub Releases
+└── tests/                       # 39 unit, GUI & encrypted storage integration tests
 ```
 
 ```bash

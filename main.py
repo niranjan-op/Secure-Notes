@@ -14,7 +14,7 @@ from app.UI.components import Dialog, primary_button, secondary_button, set_wind
 from app.UI.login_view import LoginView
 from app.UI.main_view import MainView
 from app.UI.setup_view import SetupView
-from app.UI.styles import Colors, Fonts, apply_color_theme, load_theme_preferences
+from app.UI.styles import Colors, Fonts, Metrics, apply_color_theme, load_theme_preferences
 from app.UI.welcome_view import WelcomeView
 
 AUTO_UPDATE_POLL_MS = 30 * 60 * 1000  # 30 minutes
@@ -133,13 +133,40 @@ class MainApp(ctk.CTk):
             self.update_dialog.reveal()
             return self.update_dialog
 
-        dialog = Dialog(self, "Update Available", width=400)
+        dialog = Dialog(self, "Update Available", width=440)
         self.update_dialog = dialog
         dialog.heading(
             f"Update Available — v{release.version}",
             f"A newer version of {APP_NAME} (v{release.version}) is available on GitHub. "
             f"You are currently running v{APP_VERSION}. Would you like to update now?",
         )
+
+        notes_text = (release.body or "").strip()
+        if notes_text:
+            ctk.CTkLabel(
+                dialog.body,
+                text="WHAT'S NEW",
+                font=Fonts.section,
+                text_color=Colors.text_faint,
+                anchor="w",
+            ).pack(fill="x", pady=(14, 4))
+            notes_box = ctk.CTkTextbox(
+                dialog.body,
+                height=140,
+                wrap="word",
+                font=Fonts.small,
+                fg_color=Colors.sidebar,
+                text_color=Colors.text,
+                border_width=1,
+                border_color=Colors.border,
+                corner_radius=Metrics.radius,
+                scrollbar_button_color=Colors.border,
+                scrollbar_button_hover_color=Colors.text_faint,
+            )
+            notes_box.pack(fill="x")
+            notes_box.insert("1.0", notes_text)
+            notes_box.configure(state="disabled")
+            dialog.release_notes_box = notes_box
 
         status_label = ctk.CTkLabel(
             dialog.body,
@@ -148,7 +175,7 @@ class MainApp(ctk.CTk):
             text_color=Colors.text_sub,
             anchor="w",
             justify="left",
-            wraplength=350,
+            wraplength=390,
         )
         status_label.pack(fill="x", pady=(10, 0))
 

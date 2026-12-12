@@ -1949,9 +1949,15 @@ class MainView(ctk.CTkFrame):
                 widget_getter=lambda: getattr(self, "back_button", None),
             ),
             TutorialStep(
+                key="copy_zoom",
+                title="Copy Text & Images · Note Zoom",
+                description="Copy selected text, real images, or entire notes (Ctrl+C) to paste into other apps. Pinch on your touchpad or press Ctrl+Scroll / Ctrl+0 to zoom notes smoothly.",
+                widget_getter=lambda: getattr(self, "copy_note_button", None),
+            ),
+            TutorialStep(
                 key="insert_image",
-                title="Upload Image or GIF (Ctrl+Shift+I)",
-                description="Insert images or animated GIFs from disk, or right-click any image in a note to copy it.",
+                title="Images, GIFs & Image Editor (Ctrl+Shift+I)",
+                description="Insert images or animated GIFs from disk or clipboard. Click any image to zoom, rotate, crop, save, or rewind previous saved edits via History (H).",
                 widget_getter=lambda: getattr(self, "insert_image_button", None),
             ),
             TutorialStep(

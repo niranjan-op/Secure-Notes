@@ -30,6 +30,7 @@ class ReleaseInfo:
     installer_url: str | None = None
     installer_name: str = ""
     installer_size: int = 0
+    body: str = ""
 
 
 def parse_version(raw: str) -> tuple[int, ...]:
@@ -91,6 +92,7 @@ def release_from_payload(payload: dict, current_version: str) -> ReleaseInfo | N
         installer_url=installer_url,
         installer_name=installer_name,
         installer_size=installer_size,
+        body=str(payload.get("body") or "").strip(),
     )
 
 

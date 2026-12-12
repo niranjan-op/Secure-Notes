@@ -300,6 +300,7 @@ class UpdaterTests(unittest.TestCase):
             "draft": False,
             "prerelease": False,
             "html_url": "https://github.com/niranjan-op/Notes/releases/tag/v1.4.0",
+            "body": "## What's New\n- Image editor & note zoom",
             "assets": [
                 {
                     "name": "NotesApp-windows-x64.zip",
@@ -317,6 +318,7 @@ class UpdaterTests(unittest.TestCase):
         self.assertIsNotNone(info)
         self.assertEqual(info.version, "1.4.0")
         self.assertEqual(info.installer_name, "SecureNotes-Setup-1.4.0-x64.exe")
+        self.assertIn("Image editor", info.body)
         self.assertIsNone(release_from_payload(payload, "1.4.0"))
 
 
@@ -1392,6 +1394,9 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 self.assertEqual(tour.steps[0].key, "new_note")
                 step_map = {s.key: s for s in tour.steps}
                 self.assertIn("themes", step_map)
+                self.assertIn("copy_zoom", step_map)
+                self.assertIn("zoom", step_map["copy_zoom"].description.lower())
+                self.assertIn("History", step_map["insert_image"].description)
                 self.assertIn("Refresh", step_map["graph_view"].description)
                 self.assertIn("fullscreen", step_map["sticky_pin"].description)
                 self.assertIn("1 /", tour.step_badge.cget("text"))
@@ -1449,11 +1454,14 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 installer_url="https://github.com/niranjan-op/Notes/releases/download/v9.9.9/SecureNotes-Setup-9.9.9-x64.exe",
                 installer_name="SecureNotes-Setup-9.9.9-x64.exe",
                 installer_size=1024,
+                body="## What's New\n- Rich text & image clipboard copy\n- Image viewer with edit history",
             )
             app._on_auto_update_found(release)
             self.assertIsNotNone(app.update_dialog)
             self.assertTrue(app.update_dialog.winfo_exists())
             self.assertEqual(app._prompted_release_version, "9.9.9")
+            self.assertTrue(hasattr(app.update_dialog, "release_notes_box"))
+            self.assertIn("edit history", app.update_dialog.release_notes_box.get("1.0", "end"))
             self.assertIn(
                 app.update_dialog.update_btn.cget("text"),
                 {"Update & Restart", "Download v9.9.9…"},

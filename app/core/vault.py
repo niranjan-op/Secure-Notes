@@ -16,6 +16,7 @@ from pathlib import Path
 import secure_storage
 
 from .config import get_vault_dir, is_filesystem_vault, vault_path
+from .time_capsule import is_time_capsule
 
 
 LINK_PATTERN = re.compile(
@@ -950,6 +951,8 @@ class Vault:
 
     @staticmethod
     def links(content: str) -> set[str]:
+        if is_time_capsule(content):
+            return set()
         if "[[" not in content and "](" not in content:
             return set()
         links = set()

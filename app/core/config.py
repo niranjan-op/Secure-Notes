@@ -1,8 +1,10 @@
 import configparser
+from datetime import datetime
 import json
 import os
 import shutil
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +239,66 @@ def delete_vault(name: str) -> None:
         config.write(f)
 
 
+def rename_vault(old_name: str, new_name: str) -> str:
+    """Rename an existing vault in config (and its on-disk directory/.db when encrypted).
+
+    For local-folder vaults, updates the vault label while keeping the folder path on disk.
+    """
+    cleaned = (new_name or "").strip()
+    problem = validate_vault_name(cleaned)
+    if problem:
+        raise ValueError(problem)
+
+    config_path = ensure_config()
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(config_path)
+    vaults = [v for v in config.get("vaults", "items", fallback="").split(",") if v]
+    if old_name not in vaults:
+        raise ValueError("Vault does not exist.")
+    if cleaned == old_name:
+        return cleaned
+    if any(v.casefold() == cleaned.casefold() and v != old_name for v in vaults):
+        raise FileExistsError(f"A vault named “{cleaned}” already exists.")
+
+    is_fs = is_filesystem_vault(old_name)
+    if not is_fs:
+        root = (Path(base_path) / APP_NAME).resolve()
+        src_dir = vault_path(old_name).resolve()
+        dst_dir = vault_path(cleaned).resolve()
+        if src_dir.parent != root or dst_dir.parent != root:
+            raise ValueError("Invalid vault name.")
+        same_ci = src_dir.name.casefold() == dst_dir.name.casefold()
+        if not same_ci and dst_dir.exists():
+            raise FileExistsError(f"A folder for “{cleaned}” already exists.")
+        if src_dir.exists():
+            if not same_ci:
+                src_dir.rename(dst_dir)
+            else:
+                dst_dir = src_dir
+            for suffix in (".db", ".db-wal", ".db-shm"):
+                old_db = dst_dir / f"{old_name}{suffix}"
+                new_db = dst_dir / f"{cleaned}{suffix}"
+                if old_db.exists():
+                    old_db.rename(new_db)
+
+    updated_vaults = [cleaned if v == old_name else v for v in vaults]
+    config["vaults"] = {"items": ",".join(updated_vaults)}
+    if config.get("last_open_vault", "value", fallback="") == old_name:
+        config["last_open_vault"] = {"value": cleaned}
+
+    old_key = old_name.casefold()
+    new_key = cleaned.casefold()
+    for sec in ("vault_modes", "vault_paths"):
+        if config.has_section(sec) and config.has_option(sec, old_key):
+            val = config.get(sec, old_key)
+            config.remove_option(sec, old_key)
+            config.set(sec, new_key, val)
+
+    with open(config_path, "w") as f:
+        config.write(f)
+    return cleaned
+
+
 def validate_filesystem_vault_path(
     name: str,
     parent_dir: str | Path | None = None,
@@ -418,6 +480,183 @@ def create_db(password: str, name:str):
     except Exception as e:
         print(f"CRITICAL EXCEPTION during DB creation: {e}")
         return False
+
+
+PORTABLE_BUNDLE_EXT = ".snbak"
+_BUNDLE_FORMAT = "secure-notes-portable-bundle"
+_BUNDLE_SKIP_DIRS = {".git", ".obsidian", ".trash", "__pycache__", "node_modules", ".venv", "venv"}
+
+
+def export_portable_bundle(destination: str | Path) -> int:
+    """Export all vaults (encrypted DBs + local folder vaults), folders, and UI preferences to a ``.snbak`` bundle.
+
+    Encrypted vaults stay AES-256 encrypted inside the bundle without decrypting or prompting for passwords.
+    Returns the number of vaults written.
+    """
+    vaults, last_open = read_config() if search_config() else ([], "")
+    if not vaults:
+        raise ValueError("There are no vaults to export.")
+
+    dest = Path(destination)
+    os.makedirs(dest.parent, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".partial")
+
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(ensure_config())
+    prefs = dict(cfg.items("preferences")) if cfg.has_section("preferences") else {}
+
+    manifest_vaults: list[dict[str, str]] = []
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for name in vaults:
+                is_fs = is_filesystem_vault(name)
+                src_dir = get_vault_dir(name)
+                if not src_dir.exists():
+                    continue
+                if is_fs:
+                    archive_root = f"folders/{name}"
+                    zf.writestr(zipfile.ZipInfo(archive_root + "/"), "")
+                    for cur_root, dirs, files in os.walk(src_dir):
+                        dirs[:] = sorted(d for d in dirs if d not in _BUNDLE_SKIP_DIRS)
+                        cur_path = Path(cur_root)
+                        rel_dir = cur_path.relative_to(src_dir).as_posix()
+                        if rel_dir != ".":
+                            zf.writestr(zipfile.ZipInfo(f"{archive_root}/{rel_dir}/"), "")
+                        for fname in sorted(files):
+                            fpath = cur_path / fname
+                            rel_file = fpath.relative_to(src_dir).as_posix()
+                            zf.write(fpath, f"{archive_root}/{rel_file}")
+                    manifest_vaults.append({"name": name, "mode": "filesystem", "archive_root": archive_root})
+                else:
+                    archive_root = f"encrypted/{name}"
+                    zf.writestr(zipfile.ZipInfo(archive_root + "/"), "")
+                    for entry in sorted(src_dir.iterdir(), key=lambda p: p.name.casefold()):
+                        if entry.is_file():
+                            zf.write(entry, f"{archive_root}/{entry.name}")
+                    manifest_vaults.append({"name": name, "mode": "encrypted", "archive_root": archive_root})
+
+            if not manifest_vaults:
+                raise ValueError("No vault files were found on disk to export.")
+
+            manifest = {
+                "format": _BUNDLE_FORMAT,
+                "version": 1,
+                "exported_at": datetime.now().isoformat(timespec="seconds"),
+                "last_open_vault": last_open,
+                "preferences": prefs,
+                "vaults": manifest_vaults,
+            }
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        os.replace(tmp, dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return len(manifest_vaults)
+
+
+def _unique_restored_name(base_name: str, used_ci: set[str], is_fs: bool) -> str:
+    candidate = base_name
+    suffix = 1
+    while True:
+        name_taken = candidate.casefold() in used_ci
+        dir_taken = (
+            (default_filesystem_root() / candidate).exists()
+            if is_fs
+            else vault_path(candidate).exists()
+        )
+        if not name_taken and not dir_taken and validate_vault_name(candidate) is None:
+            used_ci.add(candidate.casefold())
+            return candidate
+        candidate = f"{base_name} (Restored)" if suffix == 1 else f"{base_name} (Restored {suffix})"
+        suffix += 1
+
+
+def import_portable_bundle(bundle_path: str | Path) -> list[str]:
+    """Import all vaults, folders, and preferences from a ``.snbak`` portable bundle without overwriting existing vaults.
+
+    Returns the list of restored vault names.
+    """
+    src = Path(bundle_path)
+    if not src.is_file():
+        raise ValueError("Backup file does not exist.")
+    try:
+        zf_check = zipfile.ZipFile(src, "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Not a valid Secure Notes backup file.") from exc
+
+    restored: list[str] = []
+    with zf_check as zf:
+        try:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        except (KeyError, ValueError, UnicodeDecodeError) as exc:
+            raise ValueError("Backup file is missing a valid manifest.") from exc
+
+        if manifest.get("format") != _BUNDLE_FORMAT or manifest.get("version") != 1:
+            raise ValueError("Unsupported backup format or version.")
+
+        vault_entries = manifest.get("vaults")
+        if not isinstance(vault_entries, list) or not vault_entries:
+            raise ValueError("Backup contains no vaults.")
+
+        existing_vaults, _ = read_config() if search_config() else ([], "")
+        used_ci = {v.casefold() for v in existing_vaults}
+        all_infos = zf.infolist()
+
+        for entry in vault_entries:
+            if not isinstance(entry, dict):
+                continue
+            orig_name = str(entry.get("name") or "").strip()
+            mode = str(entry.get("mode") or "encrypted").strip().lower()
+            archive_root = str(entry.get("archive_root") or "").strip().strip("/")
+            if not orig_name or validate_vault_name(orig_name) or not archive_root:
+                continue
+            prefix = archive_root + "/"
+            is_fs = mode == "filesystem"
+            restored_name = _unique_restored_name(orig_name, used_ci, is_fs=is_fs)
+            dest_dir = (default_filesystem_root() / restored_name) if is_fs else vault_path(restored_name)
+            os.makedirs(dest_dir, exist_ok=True)
+            dest_root = dest_dir.resolve()
+
+            for info in all_infos:
+                if not info.filename.startswith(prefix):
+                    continue
+                rel = info.filename[len(prefix):]
+                if not rel:
+                    continue
+                target = (dest_root / rel).resolve()
+                try:
+                    target.relative_to(dest_root)
+                except ValueError:
+                    continue
+                if info.is_dir() or rel.endswith("/"):
+                    os.makedirs(target, exist_ok=True)
+                else:
+                    os.makedirs(target.parent, exist_ok=True)
+                    with zf.open(info, "r") as src_stream, open(target, "wb") as dst_stream:
+                        shutil.copyfileobj(src_stream, dst_stream)
+
+            if is_fs:
+                os.makedirs(dest_root / "assets", exist_ok=True)
+                update_config(restored_name, mode="filesystem", custom_path=dest_root)
+            else:
+                if restored_name != orig_name:
+                    for suffix in (".db", ".db-wal", ".db-shm"):
+                        old_db = dest_root / f"{orig_name}{suffix}"
+                        new_db = dest_root / f"{restored_name}{suffix}"
+                        if old_db.exists() and not new_db.exists():
+                            old_db.rename(new_db)
+                update_config(restored_name, mode="encrypted")
+            restored.append(restored_name)
+
+        prefs = manifest.get("preferences")
+        if isinstance(prefs, dict):
+            for key, val in prefs.items():
+                if isinstance(key, str) and isinstance(val, str) and not get_preference(key, ""):
+                    set_preference(key, val)
+
+    if not restored:
+        raise ValueError("No valid vaults could be restored from this backup.")
+    return restored
 
 
 

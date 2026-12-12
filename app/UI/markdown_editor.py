@@ -475,11 +475,14 @@ def _write_win32_clipboard(blobs: list[tuple[int | str, bytes]]) -> bool:
                 return False
             return True
 
+        import time
+
         opened = False
-        for _ in range(5):
+        for _ in range(8):
             if u32.OpenClipboard(None):
                 opened = True
                 break
+            time.sleep(0.01)
         if not opened:
             return False
         wrote_any = False
@@ -521,10 +524,18 @@ def _read_win32_clipboard_format(fmt_name: str) -> bytes | None:
         k32.GlobalSize.argtypes = [wintypes.HANDLE]
         k32.GlobalSize.restype = ctypes.c_size_t
 
+        import time
+
         fmt_id = u32.RegisterClipboardFormatW(fmt_name)
         if not fmt_id or not u32.IsClipboardFormatAvailable(fmt_id):
             return None
-        if not u32.OpenClipboard(None):
+        opened = False
+        for _ in range(8):
+            if u32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.01)
+        if not opened:
             return None
         try:
             handle = u32.GetClipboardData(fmt_id)

@@ -1107,9 +1107,32 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 self.assertEqual({n.title for n in sub_nodes.values()}, {"Hub", "Spoke1", "Spoke2"})
                 gv.toggle_local_graph()
 
-                # Clicking a node in the graph opens that note and closes the graph overlay
+                # Fullscreen graph hides side panels without forcing always-on-top, and restores on Escape / note open
+                self.assertFalse(mv.graph_fullscreen)
+                gv.fullscreen_button.invoke()
+                app.update_idletasks()
+                self.assertTrue(mv.graph_fullscreen)
+                self.assertTrue(gv._is_fullscreen)
+                self.assertFalse(bool(mv.sidebar_frame.grid_info()))
+                self.assertFalse(bool(mv.context_panel.grid_info()))
+                self.assertFalse(bool(app.attributes("-topmost")))
+                self.assertFalse(bool(app.attributes("-fullscreen")))
+
+                self.assertEqual(mv._on_graph_escape(), "break")
+                app.update_idletasks()
+                self.assertFalse(mv.graph_fullscreen)
+                self.assertFalse(gv._is_fullscreen)
+                self.assertTrue(bool(mv.sidebar_frame.grid_info()))
+                self.assertFalse(bool(app.attributes("-topmost")))
+
+                # Opening a note while graph is fullscreen cleanly exits fullscreen and restores layout
+                mv.toggle_graph_fullscreen()
+                self.assertTrue(mv.graph_fullscreen)
                 mv._open_note_from_graph(spoke1_id)
                 self.assertFalse(mv.graph_visible)
+                self.assertFalse(mv.graph_fullscreen)
+                self.assertTrue(bool(mv.sidebar_frame.grid_info()))
+                self.assertFalse(bool(app.attributes("-topmost")))
                 self.assertEqual(mv.note_id, spoke1_id)
             finally:
                 app.destroy()
@@ -1724,7 +1747,7 @@ class ImageAndGifEditorTests(unittest.TestCase):
             _draw("reset", "#FFFFFF").tobytes(),
             _draw("rotate_cw", "#FFFFFF").tobytes(),
         )
-        self.assertEqual(APP_VERSION, "1.5.3")
+        self.assertEqual(APP_VERSION, "1.5.4")
 
         # 1. Pure ImageEditSession transforms on static PNG
         png_buf = io.BytesIO()
@@ -1886,6 +1909,509 @@ class ImageAndGifEditorTests(unittest.TestCase):
                 app.destroy()
                 gc.collect()
                 cf.base_path = old_base
+
+    def test_time_capsule_seal_countdown_search_hiding_and_unseal(self) -> None:
+        from datetime import datetime, timedelta
+        import tempfile
+        from app.core.time_capsule import (
+            CapsuleLockedError,
+            capsule_progress,
+            format_countdown,
+            is_time_capsule,
+            parse_capsule,
+            preset_unlock_dates,
+            seal_capsule,
+            short_capsule_badge,
+            unseal_capsule,
+        )
+        from app.UI.brand import icon_image
+        from main import MainApp
+
+        self.assertIsNotNone(icon_image("capsule", 16))
+        self.assertEqual(len(preset_unlock_dates()), 5)
+
+        sealed_at = datetime(2026, 12, 12, 10, 0, 0)
+        unlock_at = datetime(2027, 6, 12, 10, 0, 0)
+        secret_md = "# Dear Future Me\n\nSecret phrase: **nebula-horizon** and [[HiddenTarget]] 🚀"
+
+        sealed = seal_capsule(secret_md, unlock_at, hint="Open next summer", sealed_at=sealed_at)
+        self.assertTrue(is_time_capsule(sealed))
+        self.assertNotIn("nebula-horizon", sealed)
+        self.assertNotIn("HiddenTarget", sealed)
+        self.assertEqual(Vault.links(sealed), set())
+
+        meta = parse_capsule(sealed)
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta.hint, "Open next summer")
+        self.assertFalse(meta.is_ready(sealed_at + timedelta(days=10)))
+        self.assertTrue(meta.is_ready(unlock_at))
+
+        # Locked before unlock_at; unlocks cleanly at/after unlock_at or with force=True
+        with self.assertRaises(CapsuleLockedError):
+            unseal_capsule(sealed, now=sealed_at + timedelta(days=5))
+        self.assertEqual(unseal_capsule(sealed, now=unlock_at), secret_md)
+        self.assertEqual(unseal_capsule(sealed, now=sealed_at + timedelta(minutes=1), force=True), secret_md)
+
+        # Tampering with hint invalidates HMAC integrity check
+        tampered = sealed.replace("Open next summer", "Tampered hint")
+        with self.assertRaises(ValueError):
+            unseal_capsule(tampered, now=unlock_at)
+
+        # Countdown, badge, and progress helpers
+        cd_text, is_ready = format_countdown(unlock_at, now=sealed_at + timedelta(days=2))
+        self.assertFalse(is_ready)
+        self.assertIn("d", cd_text)
+        self.assertEqual(short_capsule_badge(unlock_at, now=unlock_at), "Ready!")
+        self.assertAlmostEqual(
+            capsule_progress(sealed_at, unlock_at, now=sealed_at + (unlock_at - sealed_at) / 2),
+            0.5,
+            places=2,
+        )
+
+        # Full MainView integration: seal, overlay, search hiding, ready banner, and unseal
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                cf.create_filesystem_vault("CapsuleVault", parent_dir=Path(tmp) / "CapsuleRoot")
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                app.show_frame("MainView", context={"vault_name": "CapsuleVault", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+
+                # Tutorial includes time_capsule step
+                self.assertIn("time_capsule", {s.key for s in mv.tutorial_overlay.steps})
+
+                nid = mv.vault.create_note("Future Letter", secret_md)
+                mv._reload()
+                mv.open_note(nid)
+                app.update_idletasks()
+
+                future_dt = datetime.now() + timedelta(days=30)
+                self.assertTrue(mv.seal_note(nid, future_dt, hint="Birthday surprise"))
+                self.assertTrue(mv._capsule_open)
+                self.assertTrue(mv.capsule_overlay.is_visible)
+                self.assertEqual(mv.editor.get("1.0", "end-1c"), "")
+                self.assertFalse(mv.copy_current_note())
+
+                # Saving while overlay is visible must NOT overwrite the sealed capsule
+                mv.save()
+                self.assertTrue(is_time_capsule(mv._note(nid).content))
+
+                # Search must NOT match sealed plaintext, but DOES match teaser hint
+                mv.search.delete(0, "end")
+                mv.search.insert(0, "nebula-horizon")
+                mv.refresh_tree()
+                self.assertNotIn(("note", nid), mv._rows)
+
+                mv.search.delete(0, "end")
+                mv.search.insert(0, "Birthday")
+                mv.refresh_tree()
+                self.assertIn(("note", nid), mv._rows)
+                mv.search.delete(0, "end")
+                mv.refresh_tree()
+
+                # Force-break seal restores exact original Markdown and hides overlay
+                self.assertTrue(mv._unseal_current_capsule(force=True))
+                self.assertFalse(mv._capsule_open)
+                self.assertFalse(mv.capsule_overlay.is_visible)
+                self.assertEqual(mv.editor.get("1.0", "end-1c").replace("\r\n", "\n"), secret_md)
+                self.assertEqual(Vault.links(mv._note(nid).content), {"HiddenTarget"})
+
+                # Ready-to-open capsule announces on vault open and unseals without force=True
+                past_sealed = seal_capsule(
+                    "Hello from the past!",
+                    datetime.now() - timedelta(minutes=1),
+                    hint="Ready now",
+                    sealed_at=datetime.now() - timedelta(days=2),
+                )
+                mv.vault.create_note("Past Capsule", past_sealed)
+                mv.lock(navigate=False)
+                app.show_frame("MainView", context={"vault_name": "CapsuleVault", "password": ""})
+                app.update_idletasks()
+                self.assertIn("Time Capsule", mv.status.cget("text"))
+                ready_note = next(n for n in mv._all_notes if n.title == "Past Capsule")
+                mv.open_note(ready_note.id)
+                self.assertTrue(mv._capsule_open)
+                self.assertTrue(mv._unseal_current_capsule(force=False))
+                self.assertEqual(mv.editor.get("1.0", "end-1c").replace("\r\n", "\n"), "Hello from the past!")
+            finally:
+                app.destroy()
+                gc.collect()
+                cf.base_path = old_base
+
+    def test_rename_vault_welcome_search_filter_and_switcher(self) -> None:
+        import tempfile
+        import customtkinter as ctk
+        from main import MainApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_base = cf.base_path
+            cf.base_path = tmp
+            try:
+                # 1. Rename encrypted vault preserves notes and unlocks under new name
+                cf.update_config("SecretBox")
+                self.assertTrue(cf.create_db("pw-123", "SecretBox"))
+                v_enc = Vault("SecretBox", "pw-123")
+                try:
+                    v_enc.create_note("Top Secret", "Still intact")
+                finally:
+                    v_enc.close()
+                gc.collect()
+
+                self.assertEqual(cf.rename_vault("SecretBox", "PrivateBox"), "PrivateBox")
+                self.assertIn("PrivateBox", cf.read_config()[0])
+                self.assertNotIn("SecretBox", cf.read_config()[0])
+                v_enc2 = Vault("PrivateBox", "pw-123")
+                try:
+                    self.assertEqual([n.title for n in v_enc2.notes()], ["Top Secret"])
+                finally:
+                    v_enc2.close()
+                gc.collect()
+
+                # 2. Rename local-folder vault updates label without moving directory on disk
+                fs_dir = cf.create_filesystem_vault("WorkNotes", parent_dir=Path(tmp) / "WorkRoot")
+                self.assertEqual(cf.rename_vault("WorkNotes", "OfficeNotes"), "OfficeNotes")
+                self.assertEqual(cf.get_vault_dir("OfficeNotes"), fs_dir)
+                cf.create_filesystem_vault("SecondFolder", parent_dir=Path(tmp) / "SecondRoot")
+
+                # 3. WelcomeView scrollable list, search, Vault/Folder filter, and MainView switcher
+                app = self._create_gui_or_skip(MainApp)
+            except BaseException:
+                cf.base_path = old_base
+                raise
+            try:
+                wv = app.frames["WelcomeView"]
+                wv.update_view()
+                self.assertIsInstance(wv.vault_list, ctk.CTkScrollableFrame)
+
+                # Filter to encrypted Vault only -> shows PrivateBox only
+                wv._on_filter_change("Vault")
+                rows_enc = [c for c in wv.vault_list.winfo_children() if isinstance(c, ctk.CTkFrame) and c.cget("height") == 44]
+                self.assertEqual(len(rows_enc), 1)
+
+                # Filter to Folder only -> shows OfficeNotes + SecondFolder
+                wv._on_filter_change("Folder")
+                rows_fs = [c for c in wv.vault_list.winfo_children() if isinstance(c, ctk.CTkFrame) and c.cget("height") == 44]
+                self.assertEqual(len(rows_fs), 2)
+
+                # Search narrows list
+                wv.vault_search.insert(0, "Office")
+                wv.refresh_vault_list()
+                rows_match = [c for c in wv.vault_list.winfo_children() if isinstance(c, ctk.CTkFrame) and c.cget("height") == 44]
+                self.assertEqual(len(rows_match), 1)
+
+                # MainView vault switcher opens styled in-app popover and switches folder vaults
+                app.show_frame("MainView", context={"vault_name": "OfficeNotes", "password": ""})
+                app.update_idletasks()
+                mv = app.frames["MainView"]
+                self.assertEqual(mv.vault.name, "OfficeNotes")
+                self.assertIn("Custom file types", mv.filter_entry_label.cget("text"))
+                mv._show_vault_switcher_menu()
+                self.assertIsNotNone(mv._vault_popover)
+                self.assertTrue(mv._vault_popover.winfo_exists())
+                mv._close_vault_switcher()
+                self.assertIsNone(mv._vault_popover)
+                mv.switch_vault("SecondFolder")
+                app.update_idletasks()
+                self.assertEqual(mv.vault.name, "SecondFolder")
+                self.assertEqual(mv.vault_label.cget("text"), "SecondFolder")
+
+                # Knowledge Graph chronological Timelapse reveals notes one by one in creation order
+                from app.core.vault import Note
+
+                n_old = Note(1, 0, "First", "[[Second]]", True, "2026-01-01 10:00:00", "2026-01-01 10:00:00")
+                n_mid = Note(2, 0, "Second", "[[Third]]", True, "2026-03-15 10:00:00", "2026-03-15 10:00:00")
+                n_new = Note(3, 0, "Third", "End", True, "2026-06-20 10:00:00", "2026-06-20 10:00:00")
+                gv = mv.graph_view
+                gv.set_graph_data(
+                    [n_new, n_old, n_mid],
+                    {1: {"second"}, 2: {"third"}, 3: set()},
+                    active_note_id=1,
+                    preserve_positions=False,
+                )
+                self.assertEqual(gv._chrono_order, [1, 2, 3])
+                self.assertTrue(gv.start_timelapse())
+                self.assertTrue(gv._timelapse_active)
+                self.assertEqual(set(gv._visible_subgraph()[0].keys()), {1})
+                self.assertIn("1/3", gv.stats_label.cget("text"))
+                gv._step_timelapse()
+                self.assertEqual(set(gv._visible_subgraph()[0].keys()), {1, 2})
+                gv._step_timelapse()
+                self.assertEqual(set(gv._visible_subgraph()[0].keys()), {1, 2, 3})
+                gv.stop_timelapse()
+                self.assertFalse(gv._timelapse_active)
+                self.assertEqual(len(gv._visible_subgraph()[0]), 3)
+            finally:
+                app.destroy()
+                gc.collect()
+                cf.base_path = old_base
+
+    def test_portable_bundle_export_and_import_across_pcs(self) -> None:
+        import io
+        import tempfile
+        from PIL import Image
+
+        png_buf = io.BytesIO()
+        Image.new("RGBA", (24, 24), (80, 160, 240, 255)).save(png_buf, format="PNG")
+        png_bytes = png_buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as pc_a, tempfile.TemporaryDirectory() as pc_b:
+            old_base = cf.base_path
+            bundle = Path(pc_a) / "transfer.snbak"
+            try:
+                # --- PC A: create encrypted vault + local-folder vault + preferences ---
+                cf.base_path = pc_a
+                cf.set_preference("color_theme", "nord")
+                cf.set_preference("editor_font", "Georgia")
+
+                cf.update_config("Personal")
+                self.assertTrue(cf.create_db("master-pw", "Personal"))
+                v_enc = Vault("Personal", "master-pw")
+                try:
+                    proj = v_enc.create_folder("Projects")
+                    sub = v_enc.create_folder("2026", proj)
+                    rel_img = v_enc.save_attachment(png_bytes, ".png", "pic")
+                    v_enc.create_note("Roadmap", f"# Plans\n![pic]({rel_img})", folder_id=sub)
+                finally:
+                    v_enc.close()
+                gc.collect()
+
+                fs_root = Path(pc_a) / "UserFolders"
+                cf.create_filesystem_vault("Work", parent_dir=fs_root)
+                v_fs = Vault("Work")
+                try:
+                    eng = v_fs.create_folder("Engineering")
+                    v_fs.create_folder("EmptySub", eng)
+                    fs_img = v_fs.save_attachment(png_bytes, ".png", "diagram")
+                    v_fs.create_note("Design", f"See ![d]({fs_img})", folder_id=eng)
+                finally:
+                    v_fs.close()
+
+                exported_count = cf.export_portable_bundle(bundle)
+                self.assertEqual(exported_count, 2)
+                self.assertTrue(bundle.is_file())
+
+                # --- PC B: completely empty machine, import .snbak ---
+                cf.base_path = pc_b
+                restored = cf.import_portable_bundle(bundle)
+                self.assertEqual(set(restored), {"Personal", "Work"})
+                self.assertEqual(cf.get_preference("color_theme"), "nord")
+                self.assertEqual(cf.get_preference("editor_font"), "Georgia")
+
+                # Verify encrypted vault unlocks with original password & preserves folders/notes/assets
+                v_enc_b = Vault("Personal", "master-pw")
+                try:
+                    self.assertEqual({f.name for f in v_enc_b.folders()}, {"Projects", "2026"})
+                    notes_b = v_enc_b.notes()
+                    self.assertEqual([n.title for n in notes_b], ["Roadmap"])
+                    self.assertEqual(v_enc_b.get_attachment(rel_img), png_bytes)
+                finally:
+                    v_enc_b.close()
+                gc.collect()
+
+                # Verify local-folder vault preserves nested + empty folders, notes, and assets
+                v_fs_b = Vault("Work")
+                try:
+                    self.assertEqual({f.name for f in v_fs_b.folders()}, {"Engineering", "EmptySub"})
+                    self.assertEqual([n.title for n in v_fs_b.notes()], ["Design"])
+                    self.assertEqual(v_fs_b.get_attachment(fs_img), png_bytes)
+                finally:
+                    v_fs_b.close()
+
+                # Re-importing onto PC B must NOT overwrite existing vaults (auto-suffixes Restored)
+                restored_again = cf.import_portable_bundle(bundle)
+                self.assertEqual(set(restored_again), {"Personal (Restored)", "Work (Restored)"})
+                v_enc_dup = Vault("Personal (Restored)", "master-pw")
+                try:
+                    self.assertEqual([n.title for n in v_enc_dup.notes()], ["Roadmap"])
+                finally:
+                    v_enc_dup.close()
+                gc.collect()
+            finally:
+                cf.base_path = old_base
+
+    def test_knowledge_graph_3d_mode_physics_orbit_and_depth_picking(self) -> None:
+        import math
+        from types import SimpleNamespace
+        import customtkinter as ctk
+        from app.core.vault import FolderItem, Note
+        from app.UI.graph_view import (
+            ALPHA_DECAY,
+            KnowledgeGraphView,
+            _DEFAULT_PITCH_3D,
+            _DEFAULT_YAW_3D,
+            build_knowledge_graph,
+            step_force_layout,
+        )
+
+        # 1. Verify 3D physics + hierarchy tiers + community detection on a connected multi-topic vault
+        folders = [
+            FolderItem(1, "Architecture", 0),
+            FolderItem(2, "SubArch", 1),
+            FolderItem(3, "Research", 0),
+        ]
+        notes = [
+            Note(1, 1, "_index", "", True, "2026-01-01", "2026-01-01", ".md"),
+            Note(2, 2, "Core Engine", "", True, "2026-01-02", "2026-01-02", ".md"),
+            Note(3, 2, "Storage", "", True, "2026-01-03", "2026-01-03", ".md"),
+            Note(4, 2, "Crypto", "", True, "2026-01-04", "2026-01-04", ".md"),
+            Note(5, 3, "ML Hub", "", True, "2026-01-05", "2026-01-05", ".md"),
+            Note(6, 3, "Deep KT", "", True, "2026-01-06", "2026-01-06", ".md"),
+            Note(7, 3, "BKT Stack", "", True, "2026-01-07", "2026-01-07", ".md"),
+            Note(8, 3, "Dataset", "", True, "2026-01-08", "2026-01-08", ".md"),
+            Note(9, 0, "Orphan Idea", "", True, "2026-01-09", "2026-01-09", ".md"),
+        ]
+        links = {
+            1: {"core engine", "storage", "crypto", "ml hub"},
+            2: {"storage", "crypto"},
+            3: {"crypto"},
+            5: {"deep kt", "bkt stack", "dataset"},
+            6: {"bkt stack", "dataset"},
+            7: {"dataset"},
+        }
+        nodes, edges = build_knowledge_graph(notes, links)
+        self.assertEqual(nodes[1].tier, 0)  # Hub (_index with 4 links)
+        self.assertEqual(nodes[9].tier, 3)  # Orphan
+        # Connected graph splits into multiple topic communities instead of one uniform cluster
+        topic_ids = {n.community for n in nodes.values() if n.community >= 0}
+        self.assertGreaterEqual(len(topic_ids), 2)
+
+        alpha = 1.0
+        displacements: list[float] = []
+        for _ in range(180):
+            alpha += (0.0 - alpha) * ALPHA_DECAY
+            displacements.append(step_force_layout(nodes, edges, alpha, mode_3d=True, hierarchy_tiers=True))
+
+        for node in nodes.values():
+            self.assertTrue(math.isfinite(node.x) and math.isfinite(node.y) and math.isfinite(node.z))
+            self.assertTrue(math.isfinite(node.vx) and math.isfinite(node.vy) and math.isfinite(node.vz))
+        zs = [n.z for n in nodes.values()]
+        self.assertGreater(max(zs) - min(zs), 80.0)
+        # Hub tier floats above Orphan tier on Y when hierarchy_tiers=True
+        self.assertLess(nodes[1].y, nodes[9].y)
+        self.assertLess(sum(displacements[-10:]) / 10.0, 0.35)
+
+        # 2. Verify KnowledgeGraphView 3D toggle, color modes (Hierarchy/Folder/Topics), legend, orbit & picking
+        root = self._create_gui_or_skip(ctk.CTk)
+        try:
+            opened: list[int] = []
+            gv = KnowledgeGraphView(root, on_open_note=opened.append, on_close=lambda: None)
+            gv.pack(fill="both", expand=True)
+            root.update_idletasks()
+            gv.set_graph_data(notes, links, active_note_id=1, folders=folders)
+
+            initial_node_items = dict(gv._node_items)
+            self.assertFalse(gv.mode_3d)
+            self.assertEqual(gv.color_mode, "hierarchy")
+
+            # Hierarchy mode gives Hubs, Bridges/Leaves, and Orphans distinct colors
+            hub_col = gv._node_fill_color(gv.nodes[1], is_dark=True)
+            orphan_col = gv._node_fill_color(gv.nodes[9], is_dark=True)
+            self.assertNotEqual(hub_col, orphan_col)
+
+            # Folder mode groups nested SubArch under Architecture and distinguishes Research
+            gv.set_color_mode("folder")
+            self.assertEqual(
+                gv._node_fill_color(gv.nodes[1], is_dark=True),
+                gv._node_fill_color(gv.nodes[2], is_dark=True),
+            )
+            self.assertNotEqual(
+                gv._node_fill_color(gv.nodes[1], is_dark=True),
+                gv._node_fill_color(gv.nodes[5], is_dark=True),
+            )
+            folder_legend = [lbl for _, lbl in gv._legend_entries(is_dark=True)]
+            self.assertIn("Architecture", folder_legend)
+            self.assertIn("Research", folder_legend)
+
+            # Topics mode assigns distinct colors across detected communities
+            gv.set_color_mode("topics")
+            topic_colors = {gv._node_fill_color(n, is_dark=True) for n in gv.nodes.values() if n.community >= 0}
+            self.assertGreaterEqual(len(topic_colors), 2)
+
+            # Cycle back to Hierarchy
+            gv.cycle_color_mode()
+            self.assertEqual(gv.color_mode, "hierarchy")
+
+            gv.toggle_3d_mode()
+            self.assertTrue(gv.mode_3d)
+            self.assertAlmostEqual(gv.yaw, 0.0, places=3)
+            self.assertAlmostEqual(gv.pitch, 1.32, places=2)
+            self.assertIn("3D", gv.stats_label.cget("text"))
+            self.assertTrue(any(key[3] is True for key in gv._node_sprite_cache))
+            self.assertTrue(bool(gv.nav_3d_frame.place_info()))
+
+            # Plain scroll zooms even when Windows NumLock bit (0x0008) is set
+            zoom_before = gv._target_zoom
+            yaw_before = gv._target_yaw
+            pitch_before = gv._target_pitch
+            gv._on_mousewheel(SimpleNamespace(x=200, y=150, delta=120, state=0x0008))
+            self.assertGreater(gv._target_zoom, zoom_before)
+            self.assertAlmostEqual(gv._target_pitch, pitch_before, places=4)
+
+            # Shift+Scroll orbits yaw and Alt+Scroll tilts pitch effortlessly without zooming
+            zoom_before = gv._target_zoom
+            gv._on_shift_mousewheel(SimpleNamespace(delta=120, state=0x0001))
+            self.assertGreater(gv._target_yaw, yaw_before)
+            self.assertAlmostEqual(gv._target_zoom, zoom_before, places=4)
+            gv._on_alt_mousewheel(SimpleNamespace(delta=-120, state=0x0008))
+            self.assertGreater(gv._target_pitch, pitch_before)
+            self.assertAlmostEqual(gv._target_zoom, zoom_before, places=4)
+
+            # Hover-scroll on 3D dock sliders, view presets, and auto-spin toggle
+            yaw_mid = gv._target_yaw
+            gv._on_slider_wheel(SimpleNamespace(delta=120), axis="yaw")
+            self.assertGreater(gv._target_yaw, yaw_mid)
+            gv.set_3d_view(0.0, 1.32)
+            self.assertAlmostEqual(gv._target_pitch, 1.32, places=2)
+            gv.toggle_auto_spin_3d()
+            self.assertTrue(gv._auto_spin_3d)
+            gv.toggle_auto_spin_3d()
+            self.assertFalse(gv._auto_spin_3d)
+
+            # Orbiting via empty-canvas left drag changes yaw/pitch and shifts projected coords
+            gv.nodes[1].x, gv.nodes[1].y, gv.nodes[1].z = 120.0, 0.0, 0.0
+            before_sx, before_sy, _, _ = gv.project_3d(120.0, 0.0, 0.0)
+            gv._on_press(SimpleNamespace(x=10, y=10, state=0))
+            gv._on_drag(SimpleNamespace(x=90, y=50, state=0))
+            gv._on_release(SimpleNamespace(x=90, y=50, state=0))
+            self.assertNotAlmostEqual(gv.yaw, _DEFAULT_YAW_3D, places=2)
+            self.assertNotAlmostEqual(gv.pitch, _DEFAULT_PITCH_3D, places=2)
+            after_sx, after_sy, _, _ = gv.project_3d(120.0, 0.0, 0.0)
+            self.assertGreater(math.hypot(after_sx - before_sx, after_sy - before_sy), 10.0)
+
+            # Reset camera restores default 3D orientation
+            gv.reset_camera()
+            self.assertAlmostEqual(gv._target_yaw, _DEFAULT_YAW_3D, places=3)
+            self.assertAlmostEqual(gv._target_pitch, _DEFAULT_PITCH_3D, places=3)
+
+            # Frontmost node wins _node_at when two nodes align along the camera Z axis
+            gv.yaw = 0.0
+            gv.pitch = 0.0
+            gv.zoom = 1.0
+            gv.pan_x = 0.0
+            gv.pan_y = 0.0
+            gv.nodes[1].x, gv.nodes[1].y, gv.nodes[1].z = 0.0, 0.0, -140.0  # closer to camera
+            gv.nodes[2].x, gv.nodes[2].y, gv.nodes[2].z = 0.0, 0.0, 140.0   # farther from camera
+            sx, sy, _, _ = gv.project_3d(0.0, 0.0, -140.0)
+            self.assertEqual(gv._node_at(sx, sy), 1)
+
+            # Flip depths: node 2 is now in front and must be picked instead
+            gv.nodes[1].z = 140.0
+            gv.nodes[2].z = -140.0
+            self.assertEqual(gv._node_at(sx, sy), 2)
+
+            # Toggle back to 2D cleanly without recreating canvas items and hide 3D nav dock
+            gv.toggle_3d_mode()
+            self.assertFalse(gv.mode_3d)
+            self.assertFalse(bool(gv.nav_3d_frame.place_info()))
+            self.assertEqual(gv._node_items, initial_node_items)
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

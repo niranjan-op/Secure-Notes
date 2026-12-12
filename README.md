@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="assets/notes.png" alt="Secure Notes Logo" width="92" height="92" />
+  <img src="assets/notes.png" alt="Secure Notes Logo" width="88" height="88" />
 
   <h1>Secure Notes</h1>
 
   <p>
-    <strong>Encrypted, local-first Markdown notes with native desktop speed — no accounts, no cloud lock-in, no bloat.</strong>
+    <strong>Offline Markdown notes with optional SQLCipher encryption and a 3D knowledge graph. Built as a native desktop app.</strong>
   </p>
 
   <p>
     <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">
-      <img src="https://img.shields.io/badge/v1.5.3-Download%20Latest-4F46E5?style=for-the-badge" alt="Download v1.5.3" />
+      <img src="https://img.shields.io/badge/v1.5.4-Download%20Latest-4F46E5?style=for-the-badge" alt="Download v1.5.4" />
     </a>
   </p>
 
@@ -21,9 +21,10 @@
   </p>
 
   <p>
-    <a href="#why-secure-notes">Why Secure Notes</a> &middot;
     <a href="#highlights">Highlights</a> &middot;
-    <a href="#8-curated-themes--or-paint-your-own">Themes</a> &middot;
+    <a href="#3d-knowledge-graph">3D Graph</a> &middot;
+    <a href="#editor--media">Editor</a> &middot;
+    <a href="#themes">Themes</a> &middot;
     <a href="#security--architecture">Security</a> &middot;
     <a href="#download">Download</a> &middot;
     <a href="#keyboard-shortcuts">Shortcuts</a>
@@ -31,128 +32,138 @@
 
   <br />
 
-  <img src="assets/hero-preview.gif.gif" alt="Secure Notes Desktop Workspace Preview" width="900" />
+  <img src="assets/hero-preview.gif.gif" alt="Secure Notes Desktop Workspace" width="900" />
 </div>
 
 ---
 
 ## Why Secure Notes?
 
-Most note apps force a bad trade-off: **cloud tools** hold your private thoughts on someone else's servers, **Electron apps** burn hundreds of megabytes of RAM just to render text, and **plain folder editors** leave sensitive notes sitting unencrypted on disk.
+Most note apps either keep your writing on someone else's server, wrap a heavy browser engine, or store private notes in plain text on disk.
 
-**Secure Notes** is built natively in Python + C++ (`SQLCipher` & `OpenSSL 3`) so your knowledge base stays fast, offline, and yours — whether you want a **password-encrypted database vault** or an **Obsidian-style local folder on disk**.
+Secure Notes runs natively in Python with a C++ `SQLCipher` + `OpenSSL 3` storage extension. Keep sensitive vaults in a **password-encrypted AES-256 database**, or open a **plain folder on disk** (like Obsidian) for `.md`, `.txt`, `.ini`, and `.env` files. No accounts, no sync lock-in.
 
-| Capability | Secure Notes | Typical Cloud Notes | Plaintext-Only Editors |
+| Feature | Secure Notes | Cloud Note Apps | Plain Folder Editors |
 | :--- | :---: | :---: | :---: |
-| **SQLCipher encrypted vaults at rest** | ✅ | ❌ / Server-held | ❌ |
-| **Open local folders (`.md`, `.txt`, `.ini`, `.env`)** | ✅ | ❌ | ✅ |
-| **Zero accounts, zero telemetry, 100% offline** | ✅ | ❌ | ✅ |
-| **Interactive Knowledge Graph + live Forces** | ✅ | ⚠️ Rare | ⚠️ Plugin-only |
-| **8 built-in themes + Custom Palette Editor** | ✅ | ⚠️ Limited | ⚠️ CSS hacks |
-| **Always-on-top Sticky Note mode** | ✅ | ❌ | ❌ |
-| **Native desktop footprint (no browser runtime)** | ✅ | ❌ | ⚠️ Electron |
+| **SQLCipher AES-256 encryption at rest** | Yes | Server-managed | No |
+| **Open local folders (`.md`, `.txt`, `.ini`, `.env`)** | Yes | No | Yes |
+| **Offline by default, no account** | Yes | No | Yes |
+| **2D & 3D Knowledge Graph with Hierarchy** | Yes | Rare | Plugin |
+| **Built-in Image Editor with Edit History** | Yes | No | No |
+| **Portable multi-vault `.snbak` backups** | Yes | No | Manual |
+| **Native desktop runtime (no Electron)** | Yes | No | Rarely |
 
 ---
 
 ## Highlights
 
-### ✍️ Write in Markdown. Read Like a Book.
-
-<div align="center">
-  <img src="assets/live-preview.gif" alt="Live Preview Markdown, Interactive Tables, and Wiki Links" width="880" />
-</div>
-
-- **Hybrid Live Preview**: Headings, **bold**, *italic*, `==highlights==`, inline `code`, blockquotes, and task lists format cleanly off the cursor line while keeping raw Markdown one click away (`Ctrl+E`).
-- **Interactive GFM Tables & Tasks**: Edit aligned Markdown tables inside embedded grids and check off `- [ ]` tasks directly.
-- **Images, Animated GIFs & Built-in Editor**: Paste from clipboard (`Ctrl+V`) or upload from disk (`Ctrl+Shift+I`), stored encrypted inside your vault or in `assets/`. **Click any image** to open the in-app **Image Viewer & Editor** — zoom, pan, rotate 90°, interactively crop with rule-of-thirds guides, save directly back to your vault, and **rewind to any previous saved edit or the original image** via persistent edit history (`H`).
-- **Rich Text & Image Clipboard Copy (`Ctrl+C`)**: Copy selected text, standalone images, or mixed notes (text + images) directly to the OS clipboard as real images (`CF_DIB` / `PNG` / `GIF`), formatted HTML with embedded images, and clean plain text (never leaking raw vault asset paths) — ready to paste into Word, Docs, Gmail, WhatsApp, Discord, Slack, or Paint.
-- **Browser-Style Note Zoom**: Pinch on your touchpad (`Ctrl+Scroll`) or press `Ctrl++` / `Ctrl+-` / `Ctrl+0` to smoothly scale headings, body text, tables, and embedded images (`50%`–`250%`) with a quick-reset zoom badge in the toolbar.
-- **Distraction-Free Reading & History**: Lock editing into clean Reading mode (`Ctrl+R`) and jump through `[[Wiki Links]]` with browser-style `Alt+Left` / `Alt+Right` history.
-
----
-
-### 🕸️ A Knowledge Graph That Actually Breathes (`Ctrl+G`)
-
-Explore how your ideas connect without staring at a frozen hairball:
-
-- **Obsidian-Style Constellation Physics**: Powered by a Velocity-Verlet `d3-force` layout and a **Barnes-Hut quadtree** (`O(N log N)`) with 2D $1/r$ repulsion, degree-weighted hub springs, and a gentle outer halo for unlinked notes.
-- **Anti-Aliased 4× Supersampled Nodes**: Smooth, crisp spheres rendered as cached Pillow sprites with retained-mode `Canvas` updates (zero full-canvas flicker), viewport culling, hover scale easing, and subtle floating motion.
-- **Zero Overlapping Labels**: Screen-space occlusion culling prioritizes hovered, active, matched, and hub notes so titles stay legible at any zoom.
-- **Live Controls**: Toggle **Local graph** or **Hide orphans**, tune **Repel force**, **Link distance**, and **Center pull** in real time via the **Forces** popover, or hit **Refresh** to re-space every node cleanly.
-
----
-
-### 🎨 8 Curated Themes — Or Paint Your Own
-
-<div align="center">
-  <img src="assets/themes-showcase.svg" alt="Secure Notes 8 Built-in Themes: Default, Monochrome, Nord, Catppuccin, Rosé Pine, Gruvbox, Solarized, Forest" width="880" />
-</div>
-
-Switch themes instantly without losing your place, with independent **Light / Dark / System** appearance modes and adaptive vector icons & brand marks:
-
-- **8 Built-in Themes**: *Default*, *Monochrome*, *Nord*, *Catppuccin*, *Rosé Pine*, *Gruvbox*, *Solarized*, and *Forest*.
-- **Custom Color Palette Editor**: Start from 8 curated presets (*Tokyo Night*, *Dracula*, *Everforest*, *Oceanic*, *Amber Espresso*, *Sakura*, *Midnight Cobalt*, *Graphite Mint*), pick or type `#RRGGBB` colors for *Background*, *Sidebar*, *Surface*, *Accent*, *Text*, and *Code* with live preview, **auto-match** the opposite light/dark mode in one click, and save named palettes locally.
-
----
-
-### 📌 Fullscreen to Sticky Note in One Shortcut
-
-- **Sticky Note Mode (`Ctrl+Shift+S`)**: Shrinks any window — even **maximized or fullscreen** — into a compact `360×420` floating scratchpad, and restores your exact window state and panels when you exit.
-- **Pin Above Windows (`Ctrl+Shift+P`)**: Keep a reference note or checklist floating over your IDE, browser, or terminal.
-- **Interactive Onboarding Tour**: Launch the step-by-step comic-cloud walkthrough anytime from the footer `?` button or Settings.
-
----
-
-### 🔐 Two Vault Modes. Zero Lock-In.
-
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h4>Encrypted SQLCipher Vaults</h4>
-      <ul>
-        <li>AES-256 SQLCipher database (<code>&lt;vault&gt;.db</code>) with per-vault random salt and OpenSSL 3 PBKDF2 key derivation.</li>
-        <li>Clipboard-protected password entry, read-only database merge, single-note download, and instant lock (<code>Ctrl+L</code>).</li>
-      </ul>
+      <strong>3D Knowledge Graph &amp; Hierarchy</strong><br />
+      Explore linked notes in 2D or top-down 3D with shaded spheres, depth fog, Hub/Bridge/Leaf tiers, topic clustering, fullscreen view (<code>F11</code>), and chronological Timelapse replay.
     </td>
     <td width="50%" valign="top">
-      <h4>Local Folder Vaults</h4>
-      <ul>
-        <li>Open any existing folder of Markdown, <code>.txt</code>, <code>.ini</code>, or <code>.env</code> files directly on disk — zero migration required.</li>
-        <li>Filter the sidebar tree by file extension chips, import directories, or export any subtree to <code>.zip</code>.</li>
-      </ul>
+      <strong>Live Markdown &amp; Built-in Image Editor</strong><br />
+      Write with live preview, GFM tables, note zoom (<code>50%</code> to <code>250%</code>), and rich text+image clipboard copy. Click any image to crop, rotate, zoom, or rewind saved edit history.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Time Capsule Notes</strong><br />
+      Write a note to your future self and seal it until a chosen date (<code>Ctrl+Shift+T</code>). Sealed notes stay encrypted and hidden from search, backlinks, and the graph until unlock day.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Portable Backups &amp; Fast Vault Switching</strong><br />
+      Export all encrypted vaults, folders, attachments, and settings into one <code>.snbak</code> file to move cleanly to a new PC. Switch or rename vaults right from the sidebar header.
     </td>
   </tr>
 </table>
 
 ---
 
+## 3D Knowledge Graph
+
+<div align="center">
+  <img src="assets/graph-3d-preview.png" alt="Secure Notes 3D Knowledge Graph with Node Hierarchy" width="880" />
+</div>
+
+Press `Ctrl+G` to open the Knowledge Graph, then toggle **3D** or press `F11` for fullscreen:
+
+- **Top-Down 3D with Depth Cues**: Lit 3D spheres with soft offset shadows, atmospheric depth fog, and back-to-front Z-sorting make dense vaults readable at a glance.
+- **Node Hierarchy, Folders, and Topics**: Switch coloring from **Forces** or the bottom-left legend:
+  - **Hierarchy**: Separates **Hubs** (index and high-link notes), **Bridges**, **Leaves**, and **Orphans**, with optional 3D vertical tier layering.
+  - **Folder**: Colors notes by top-level folder so the graph mirrors your sidebar tree.
+  - **Topics**: Splits a single connected vault into dense topic sub-clusters automatically.
+- **Effortless 3D Controls**: Drag to orbit with smooth flick inertia, `Shift+Scroll` to rotate, `Alt+Scroll` to tilt, plain `Scroll` or pinch to zoom, use the bottom-right **Rotate** / **Tilt** scrubbers (drag or hover-scroll), or toggle **Spin** (`Space`) for calm hands-free orbiting.
+- **Timelapse & Filters**: Replay your vault's growth chronologically with **Timelapse**, focus on a note's **Local graph**, hide orphans, or live-tune **Repel**, **Link distance**, and **Center pull**.
+
+---
+
+## Editor & Media
+
+<div align="center">
+  <img src="assets/live-preview.gif" alt="Live Preview Markdown, Tables, and Wiki Links" width="880" />
+</div>
+
+- **Live Preview & GFM Tables**: Headings, **bold**, *italic*, `==highlights==`, inline `code`, quotes, tables, and `- [ ]` checkboxes render off the active line. Press `Ctrl+E` for raw Markdown or `Ctrl+R` for Reading mode.
+- **Built-in Image Viewer & Edit History**: Paste (`Ctrl+V`) or insert (`Ctrl+Shift+I`) images and animated GIFs. Click any image in Editing or Reading mode to zoom, pan, rotate 90°, crop, copy, export, or save back to the vault. Every saved edit keeps a vault snapshot (`H`) so you can rewind to earlier edits or the original image.
+- **Copy Text & Images (`Ctrl+C`)**: Writes real images (`CF_DIB`, `PNG`, `GIF`), HTML with embedded media, and clean plain text without internal `assets/` paths. Pastes directly into Word, Google Docs, Gmail, WhatsApp, Discord, Slack, and Paint.
+- **Note Zoom & Navigation**: Pinch on a touchpad (`Ctrl+Scroll`) or press `Ctrl++`, `Ctrl+-`, and `Ctrl+0` to scale notes between `50%` and `250%`. Jump between `[[Wiki Links]]` with the Back / Forward buttons or `Alt+Left` / `Alt+Right`.
+- **Time Capsule (`Ctrl+Shift+T`)**: Lock a note until a chosen date with an optional teaser hint and countdown overlay.
+
+---
+
+## Themes
+
+<div align="center">
+  <img src="assets/themes-showcase.svg" alt="Secure Notes 8 Built-in Themes: Default, Monochrome, Nord, Catppuccin, Rose Pine, Gruvbox, Solarized, Forest" width="880" />
+</div>
+
+Switch **Light**, **Dark**, or **System** appearance independently of your color palette:
+
+- **8 Built-in Themes**: Default, Monochrome, Nord, Catppuccin, Rosé Pine, Gruvbox, Solarized, and Forest.
+- **Custom Palette Editor**: Start from 8 presets (Tokyo Night, Dracula, Everforest, Oceanic, Amber Espresso, Sakura, Midnight Cobalt, Graphite Mint), adjust hex values with live preview, auto-generate the opposite light/dark pair, and save named palettes locally.
+
+---
+
+## Vaults, Backups & Window Controls
+
+- **Encrypted SQLCipher Vaults**: AES-256 `.db` storage with per-vault salt, OpenSSL 3 PBKDF2 key derivation, read-only vault merge, single-note download, and instant lock (`Ctrl+L`).
+- **Local Folder Vaults**: Open any directory of `.md`, `.txt`, `.ini`, or `.env` files on disk, filter by file extension, and export any folder to `.zip`.
+- **Portable Backup (`.snbak`)**: Export every vault, folder, attachment, and preference into one portable bundle from the Welcome screen or **Settings**, and restore it cleanly on another PC without overwriting existing vaults.
+- **Vault Switcher & Welcome Search**: Click the vault name at the top of the sidebar to switch or rename vaults on the fly. On the Welcome screen, scroll, search, and filter by `All`, `Vault`, or `Folder`.
+- **Sticky Note (`Ctrl+Shift+S`) & Pin (`Ctrl+Shift+P`)**: Shrink any window into a `360×420` floating note (restoring your prior window state when toggled off) or pin a note above other apps.
+
+---
+
 ## Security & Architecture
 
 > [!IMPORTANT]
-> **Security Boundary**: Encrypted vaults are protected at rest on disk using SQLCipher + OpenSSL 3. While unlocked, active note content resides in process memory for editing and rendering. Pressing `Ctrl+L` flushes changes, closes the SQLCipher handle, clears undo/editor/media caches, and trims working-set memory on Windows.
+> Encrypted vaults are encrypted at rest on disk using SQLCipher + OpenSSL 3. While unlocked, active note text resides in process memory for rendering and editing. Pressing `Ctrl+L` saves pending edits, closes the SQLCipher handle, clears editor/undo/media caches, and trims working-set memory on Windows.
 
 ```mermaid
 flowchart LR
     U["Master Password"] --> K["OpenSSL 3 PBKDF2<br/>Per-Vault Salt"]
     K --> E["C++ pybind11<br/>secure_storage"]
     E --> DB[("SQLCipher<br/>AES-256 Vault DB")]
-    L["Lock Vault (Ctrl+L)"] --> W["Save · Close Handle<br/>Wipe UI & Media Buffers"]
+    L["Lock Vault (Ctrl+L)"] --> W["Save · Close Handle<br/>Clear UI & Media Caches"]
     W -.-> DB
 ```
 
 <details>
-<summary><strong>Deep dive: cryptographic details, on-disk paths &amp; network policy</strong></summary>
+<summary><strong>Storage paths &amp; network behavior</strong></summary>
 <br />
 
-- **Native Extension ([`extensions/secure_storage.cpp`](extensions/secure_storage.cpp))**: Database operations go through `DbOperations`, using `sqlite3_open` (or `sqlite3_open_v2` read-only for merges) and `sqlite3_key`.
-- **Vault Storage Locations**:
+- **Native Extension ([`extensions/secure_storage.cpp`](extensions/secure_storage.cpp))**: Wraps `sqlite3_open` / `sqlite3_open_v2` (read-only for merges) and `sqlite3_key`.
+- **On-Disk Locations**:
   - **Encrypted Vaults**:
     - Windows: `%LOCALAPPDATA%\Secure Notes\<vault>`
     - macOS: `~/Library/Application Support/Secure Notes/<vault>`
     - Linux: `${XDG_DATA_HOME:-~/.local/share}/Secure Notes/<vault>`
-  - **Local Folder Vaults**: Any folder you choose (defaults to `Documents/Secure Notes`).
-- **Unencrypted Exports**: `.zip` exports and single-note downloads write plain files only after explicit user confirmation / save-dialog selection.
-- **Zero-Telemetry Network Policy**: Notes never touch the network. The only outbound requests are optional HTTPS checks to `api.github.com` (strictly host-validated) for new GitHub Releases, which notify you in-app when an update is ready.
+  - **Local Folder Vaults**: Any folder you pick (defaults to `Documents/Secure Notes`).
+- **Exports**: `.zip` exports, `.snbak` backups, and single-note downloads write files only when you explicitly choose a destination.
+- **Network**: Notes never leave your machine. The only network request is an optional HTTPS check to `api.github.com` for newer GitHub Releases.
 
 </details>
 
@@ -160,19 +171,16 @@ flowchart LR
 
 ## Download
 
-Grab the latest **`v1.5.3`** build from [**GitHub Releases**](https://github.com/niranjan-op/Secure-Notes/releases/latest):
+Grab **`v1.5.4`** from [**GitHub Releases**](https://github.com/niranjan-op/Secure-Notes/releases/latest):
 
-| Platform | Installer / Archive | Quick Start |
+| Platform | Installer / Archive | Notes |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `SecureNotes-Setup-1.5.3-x64.exe` <br /> `NotesApp-windows-x64.zip` | Run the installer, or extract the portable `.zip` and launch `NotesApp.exe`. |
-| **macOS (Apple Silicon)** | `SecureNotes-1.5.3-macos-arm64.dmg` | Open the `.dmg` and drag **Secure Notes.app** to **Applications**. |
-| **Linux (x86_64 / amd64)** | `SecureNotes-1.5.3-linux-x86_64.AppImage` <br /> `SecureNotes-1.5.3-linux-amd64.deb` | Run `chmod +x SecureNotes-*.AppImage && ./SecureNotes-*.AppImage` or `sudo apt install ./SecureNotes-*-linux-amd64.deb`. |
-
-> [!TIP]
-> Secure Notes automatically checks GitHub Releases for new versions in the background (or on demand in **Settings → Check for updates**) and offers one-click update & restart on Windows.
+| **Windows 10 / 11 (x64)** | `SecureNotes-Setup-1.5.4-x64.exe` <br /> `NotesApp-windows-x64.zip` | Run the installer, or unzip and launch `NotesApp.exe`. |
+| **macOS (Apple Silicon)** | `SecureNotes-1.5.4-macos-arm64.dmg` | Open the `.dmg` and drag **Secure Notes.app** to **Applications**. |
+| **Linux (x86_64 / amd64)** | `SecureNotes-1.5.4-linux-x86_64.AppImage` <br /> `SecureNotes-1.5.4-linux-amd64.deb` | Run `chmod +x SecureNotes-*.AppImage && ./SecureNotes-*.AppImage` or `sudo apt install ./SecureNotes-*-linux-amd64.deb`. |
 
 <details>
-<summary><strong>Build &amp; run from source (Windows, macOS &amp; Linux)</strong></summary>
+<summary><strong>Build &amp; run from source</strong></summary>
 <br />
 
 ```bash
@@ -203,6 +211,14 @@ python -m venv .venv
   python setup.py build_ext --inplace && python main.py
   ```
 
+```bash
+# Run tests
+python -m unittest discover -s tests -v
+
+# Package executable
+python -m PyInstaller --noconfirm --clean NotesApp.spec
+```
+
 </details>
 
 ---
@@ -211,85 +227,25 @@ python -m venv .venv
 
 | Shortcut | Action | Shortcut | Action |
 | :--- | :--- | :--- | :--- |
-| `Ctrl+N` | New note | `Ctrl+G` | Toggle Knowledge Graph |
-| `Ctrl+Shift+N` | New folder | `Alt+Left` / `Right` | Navigate back / forward |
-| `Ctrl+F` | Search sidebar | `Ctrl+Shift+S` | Toggle Sticky Note mode |
-| `Ctrl+S` | Save now (650 ms autosave) | `Ctrl+Shift+P` | Pin window above others |
-| `Ctrl+E` | Live Preview / Source | `Ctrl+Shift+I` | Insert image or GIF |
-| `Ctrl+R` | Reading / Editing mode | `Ctrl+,` | Open Settings |
-| `Ctrl+C` | Copy text, images, or both | `Ctrl+L` | Save & Lock vault |
-| `Ctrl+V` | Paste text / image / GIF | `Pinch` / `Ctrl+Scroll` | Zoom note (`50%`–`250%`) |
-| `Ctrl++` / `Ctrl+-` | Zoom note in / out | `Ctrl+0` | Reset note zoom to `100%` |
+| `Ctrl+N` | New note | `Ctrl+G` | Knowledge Graph |
+| `Ctrl+Shift+N` | New folder | `F11` / `Esc` | Fullscreen graph on / off |
+| `Ctrl+F` | Search sidebar | `Alt+Left` / `Right` | Back / Forward |
+| `Ctrl+S` | Save now | `Ctrl+Shift+S` | Sticky Note mode |
+| `Ctrl+E` | Live Preview / Source | `Ctrl+Shift+P` | Pin on top |
+| `Ctrl+R` | Reading / Editing mode | `Ctrl+Shift+I` | Insert image or GIF |
+| `Ctrl+C` | Copy text / images | `Ctrl+Shift+T` | Seal Time Capsule |
+| `Ctrl+V` | Paste text / image / GIF | `Ctrl+,` | Settings |
+| `Ctrl++` / `Ctrl+-` | Zoom note in / out | `Ctrl+0` | Reset zoom (`100%`) |
+| `Ctrl+L` | Save & Lock vault | | |
 
-> [!NOTE]
-> Inside the **Image Viewer & Editor** (click any image in a note): use `Scroll` / `Pinch` / `+` / `-` to zoom, `0` to fit, `R` / `Shift+R` to rotate 90°, `C` to crop, `Ctrl+Z` to undo, `H` to rewind previous saved edits, `Ctrl+C` to copy, and `Ctrl+S` to save back to the vault.
-
----
-
-## Roadmap & Project Layout
-
-| Area | Status | Notes |
-| :--- | :---: | :--- |
-| Encrypted SQLCipher + local folder vaults | ✅ Shipped | Multi-vault isolation, read-only DB merge, `.zip` export |
-| Live Preview, GFM tables, images & GIFs | ✅ Shipped | Clipboard paste/copy (text + images), note zoom, embedded grids, Reading mode |
-| Built-in Image Viewer, Editor & History | ✅ Shipped | Zoom, pan, rotate, interactive crop, persistent edit history & rewind |
-| Constellation Knowledge Graph | ✅ Shipped | Barnes-Hut physics, anti-aliased nodes, Forces & Refresh |
-| 8 built-in themes + Custom Palette Editor | ✅ Shipped | Live preview, Light/Dark auto-match, saved presets |
-| Sticky Note mode & onboarding tour | ✅ Shipped | Works from fullscreen/maximized, in-app update prompt |
-| Encrypted backups, find/replace & templates | 🧭 Planned | Automated snapshots, command palette, daily notes |
-
-<details>
-<summary><strong>Project structure &amp; developer commands</strong></summary>
-<br />
-
-```text
-Secure-Notes/
-├── main.py                      # Application entry point, window lifecycle & auto-update prompt
-├── app/
-│   ├── core/
-│   │   ├── config.py            # Vault paths, config.ini & JSON/UI preferences
-│   │   ├── vault.py             # Encrypted & local-folder Vault adapter, attachments, links & export
-│   │   ├── markdown.py          # Block & inline Markdown parser / tokenizer
-│   │   └── updater.py           # GitHub Releases update checker & installer runner
-│   └── UI/
-│       ├── styles.py            # Design tokens, 8 built-in themes & custom palette engine
-│       ├── theme_customizer.py  # Custom Color Palette editor dialog & preset manager
-│       ├── brand.py             # Vector line-icon renderer & adaptive brand marks
-│       ├── components.py        # Dialogs, buttons, tooltips & PasswordField
-│       ├── welcome_view.py      # Vault picker & deletion confirmation
-│       ├── setup_view.py        # New encrypted or local-folder vault creation view
-│       ├── login_view.py        # Master password unlock view
-│       ├── main_view.py         # Three-pane workspace (tree, editor, backlinks, sticky mode)
-│       ├── markdown_editor.py   # Live-preview controller, note zoom, rich clipboard copy & GFM tables
-│       ├── image_viewer.py      # Interactive image viewer/editor (zoom, pan, rotate, crop, edit rewind)
-│       ├── graph_view.py        # Force-directed Knowledge Graph (Barnes-Hut, anti-aliased sprites, Forces)
-│       └── tutorial.py          # Interactive comic-cloud onboarding walkthrough
-├── extensions/
-│   └── secure_storage.cpp       # C++ pybind11 + SQLCipher + OpenSSL storage extension
-├── packaging/                   # Inno Setup script & PyInstaller build config
-├── RELEASE_NOTES.md             # Release notes published with GitHub Releases
-└── tests/                       # 39 unit, GUI & encrypted storage integration tests
-```
-
-```bash
-# Run full test suite
-python -m unittest discover -s tests -v
-
-# Package desktop executable
-python -m PyInstaller --noconfirm --clean NotesApp.spec
-```
-
-- **Windows installer**: `powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1` (requires Inno Setup 6)
-- **Automated cross-platform releases**: [`.github/workflows/release.yml`](.github/workflows/release.yml) builds Windows, macOS, and Linux artifacts on every `v*` tag.
-
-</details>
+- **3D Graph**: `Scroll` / `Pinch` zooms, `Drag` orbits with inertia, `Shift+Scroll` rotates, `Alt+Scroll` tilts, `Right-drag` pans, `Arrow keys` nudge view, and `Space` toggles auto-spin.
+- **Image Viewer** (click any image): `Scroll` / `Pinch` / `+` / `-` zooms, `0` fits, `R` / `Shift+R` rotates 90°, `C` crops, `Ctrl+Z` undoes, `H` opens edit history, `Ctrl+C` copies, and `Ctrl+S` saves.
 
 ---
 
 <div align="center">
   <p>
-    Built for people who want their notes fast, local, and truly private.<br />
-    <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">Download v1.5.3</a> &middot;
+    <a href="https://github.com/niranjan-op/Secure-Notes/releases/latest">Download v1.5.4</a> &middot;
     <a href="https://github.com/niranjan-op/Secure-Notes/issues">Report an Issue</a>
   </p>
 </div>

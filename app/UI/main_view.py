@@ -15,6 +15,14 @@ from tkinter import filedialog
 import customtkinter as ctk
 
 import app.core.config as cf
+from app.core.time_capsule import (
+    CapsuleLockedError,
+    is_time_capsule,
+    parse_capsule,
+    seal_capsule,
+    short_capsule_badge,
+    unseal_capsule,
+)
 from app.core.updater import ReleaseInfo, check_for_update, download_installer, launch_windows_installer
 from app.core.vault import IMAGE_EXTENSIONS, DuplicateNameError, Note, Vault, safe_filename
 from .brand import APP_VERSION, icon_image, logo_image
@@ -31,6 +39,7 @@ from .markdown_editor import (
     load_image_file,
 )
 from .theme_customizer import ThemeCustomizerDialog
+from .time_capsule_ui import NewCapsuleDialog, SealCapsuleDialog, TimeCapsuleOverlay
 from .tutorial import TutorialOverlay, TutorialStep
 from .styles import (
     COLOR_THEMES,
@@ -120,9 +129,17 @@ class MainView(ctk.CTkFrame):
         self._nav_index: int = -1
         self._navigating_history: bool = False
         self.graph_visible: bool = False
+        self.graph_fullscreen: bool = False
+        self._graph_prev_state: str = "normal"
+        self._graph_prev_zoomed_attr: bool = False
+        self._graph_prev_context_visible: bool = True
+        self._capsule_open: bool = False
         self.settings_dialog: Dialog | None = None
         self.theme_customizer_dialog: ThemeCustomizerDialog | None = None
         self.image_viewer_dialog: ImageViewerDialog | None = None
+        self._vault_popover: ctk.CTkFrame | None = None
+        self._vault_popover_click_bind: str | None = None
+        self._vault_popover_esc_bind: str | None = None
         self._settings_theme_tiles: list[tuple[ctk.CTkFrame, tk.Canvas, ctk.CTkLabel, str]] = []
         self.tutorial_overlay: TutorialOverlay | None = None
         self._build()
@@ -158,9 +175,25 @@ class MainView(ctk.CTkFrame):
         header.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=(8, 0))
         header.grid_columnconfigure(1, weight=1)
         self.logo = logo_image(22)
-        ctk.CTkLabel(header, text="", image=self.logo, width=22).grid(row=0, column=0, padx=(0, 8))
-        self.vault_label = ctk.CTkLabel(header, text="Vault", font=Fonts.body_bold, text_color=Colors.text, anchor="w")
-        self.vault_label.grid(row=0, column=1, sticky="ew")
+        ctk.CTkLabel(header, text="", image=self.logo, width=22).grid(row=0, column=0, padx=(0, 6))
+        self.vault_switcher = ctk.CTkFrame(
+            header, fg_color="transparent", corner_radius=Metrics.radius, height=28, cursor="hand2"
+        )
+        self.vault_switcher.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+        self.vault_switcher.pack_propagate(False)
+        self.vault_label = ctk.CTkLabel(
+            self.vault_switcher, text="Vault", font=Fonts.body_bold, text_color=Colors.text, anchor="w", cursor="hand2"
+        )
+        self.vault_label.pack(side="left", fill="x", expand=True, padx=(4, 2))
+        self.vault_chevron = ctk.CTkLabel(
+            self.vault_switcher, text="", image=icon_image("chevron_down", 13, "muted"), width=14, cursor="hand2"
+        )
+        self.vault_chevron.pack(side="right", padx=(0, 4))
+        Tooltip(self.vault_switcher, "Switch or rename vault")
+        for w in (self.vault_switcher, self.vault_label, self.vault_chevron):
+            w.bind("<Button-1>", self._show_vault_switcher_menu)
+            w.bind("<Enter>", lambda _e: self.vault_switcher.configure(fg_color=Colors.hover))
+            w.bind("<Leave>", lambda _e: self.vault_switcher.configure(fg_color="transparent"))
         self.new_note_button = icon_button(
             header, "note_plus", self.new_note, "New note  (Ctrl+N)", size=28, icon_size=16
         )
@@ -197,9 +230,17 @@ class MainView(ctk.CTkFrame):
         self.filter_panel.grid_columnconfigure(0, weight=1)
         self.filter_chips_frame = ctk.CTkFrame(self.filter_panel, fg_color="transparent")
         self.filter_chips_frame.grid(row=0, column=0, sticky="ew")
+        self.filter_entry_label = ctk.CTkLabel(
+            self.filter_panel,
+            text="Custom file types (comma-separated, e.g. .md, .txt)",
+            font=Fonts.small,
+            text_color=Colors.text_sub,
+            anchor="w",
+        )
+        self.filter_entry_label.grid(row=1, column=0, sticky="ew", pady=(6, 2))
         self.filter_entry = ctk.CTkEntry(
             self.filter_panel,
-            placeholder_text="Filter types (e.g. .md, .txt, .env)",
+            placeholder_text=".md, .txt, .env",
             border_width=1,
             border_color=Colors.border,
             fg_color=Colors.input_bg,
@@ -209,7 +250,7 @@ class MainView(ctk.CTkFrame):
             height=26,
             corner_radius=Metrics.radius - 2,
         )
-        self.filter_entry.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.filter_entry.grid(row=2, column=0, sticky="ew")
         self.filter_entry.bind("<KeyRelease>", self._on_filter_entry_change)
         self.filter_entry.bind("<Escape>", lambda _e: self.clear_file_filters())
         self.filter_panel.grid_remove()
@@ -256,13 +297,15 @@ class MainView(ctk.CTkFrame):
         bar.grid_columnconfigure(2, weight=1)
         self.editor_bar = bar
         self.back_button = icon_button(
-            bar, "arrow_left", self.navigate_back, "Navigate back  (Alt+Left)", size=28, icon_size=16, tone="faint"
+            bar, "arrow_left", self.navigate_back, "Go back  (Alt+Left)", size=28, icon_size=16, tone="strong"
         )
-        self.back_button.grid(row=0, column=0, padx=(0, 2))
+        self.back_button.configure(fg_color=Colors.sidebar, border_width=1, border_color=Colors.border)
+        self.back_button.grid(row=0, column=0, padx=(0, 3))
         self.forward_button = icon_button(
-            bar, "arrow_right", self.navigate_forward, "Navigate forward  (Alt+Right)", size=28, icon_size=16, tone="faint"
+            bar, "arrow_right", self.navigate_forward, "Go forward  (Alt+Right)", size=28, icon_size=16, tone="strong"
         )
-        self.forward_button.grid(row=0, column=1, padx=(0, 6))
+        self.forward_button.configure(fg_color=Colors.sidebar, border_width=1, border_color=Colors.border)
+        self.forward_button.grid(row=0, column=1, padx=(0, 8))
         self.breadcrumb = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_sub, anchor="w")
         self.breadcrumb.grid(row=0, column=2, sticky="ew")
         self.status = ctk.CTkLabel(bar, text="", font=Fonts.small, text_color=Colors.text_faint)
@@ -293,28 +336,32 @@ class MainView(ctk.CTkFrame):
             bar, "image", self.insert_image_dialog, "Insert image or GIF  (Ctrl+Shift+I)"
         )
         self.insert_image_button.grid(row=0, column=6, padx=(0, 2))
+        self.capsule_button = icon_button(
+            bar, "capsule", self.seal_current_note_dialog, "Seal note as Time Capsule  (Ctrl+Shift+T)"
+        )
+        self.capsule_button.grid(row=0, column=7, padx=(0, 2))
         self.delete_button = icon_button(bar, "trash", self.delete_current_note, "Delete note")
-        self.delete_button.grid(row=0, column=7)
+        self.delete_button.grid(row=0, column=8)
         self.reading_mode_button = icon_button(
             bar, "book", self.toggle_reading_mode, "Toggle reading mode  (Ctrl+R)"
         )
-        self.reading_mode_button.grid(row=0, column=8, padx=(2, 0))
+        self.reading_mode_button.grid(row=0, column=9, padx=(2, 0))
         self.graph_button = icon_button(
             bar, "graph", self.toggle_graph_view, "Knowledge Graph  (Ctrl+G)"
         )
-        self.graph_button.grid(row=0, column=9, padx=(2, 0))
+        self.graph_button.grid(row=0, column=10, padx=(2, 0))
         self.sticky_button = icon_button(
             bar, "sticky", self.toggle_sticky_mode, "Sticky note mode  (Ctrl+Shift+S)"
         )
-        self.sticky_button.grid(row=0, column=10, padx=(2, 0))
+        self.sticky_button.grid(row=0, column=11, padx=(2, 0))
         self.pin_button = icon_button(
             bar, "pin", self.toggle_pin_window, "Pin above other windows  (Ctrl+Shift+P)"
         )
-        self.pin_button.grid(row=0, column=11, padx=(2, 0))
+        self.pin_button.grid(row=0, column=12, padx=(2, 0))
         self.context_panel_button = icon_button(
             bar, "panel_right", self.toggle_context_panel, "Toggle backlinks panel"
         )
-        self.context_panel_button.grid(row=0, column=12, padx=(2, 0))
+        self.context_panel_button.grid(row=0, column=13, padx=(2, 0))
         self._update_nav_buttons()
 
         title_size = max(12, round(26 * self._editor_zoom))
@@ -333,7 +380,7 @@ class MainView(ctk.CTkFrame):
         self.editor.grid(row=2, column=0, sticky="nsew", padx=(24, 8), pady=(0, 12))
         text = self.editor._textbox
         text.configure(spacing1=2, spacing3=4, padx=4, undo=True, maxundo=250, autoseparators=True)
-        self.empty_hint = ctk.CTkLabel(self.editor, text="Start writing — Markdown formats as you type.",
+        self.empty_hint = ctk.CTkLabel(self.editor, text="Start writing. Markdown formats as you type.",
                                        font=Fonts.body, text_color=Colors.text_faint)
         self.empty_hint.bind("<Button-1>", lambda _e: self.editor.focus_set())
         self.md_controller = MarkdownEditorController(
@@ -367,11 +414,17 @@ class MainView(ctk.CTkFrame):
                      font=Fonts.body, text_color=Colors.text_sub).pack(pady=(4, 16))
         primary_button(self.empty_state, "New note", self.new_note, width=120).pack()
 
+        self.capsule_overlay = TimeCapsuleOverlay(
+            center,
+            on_open_capsule=self._unseal_current_capsule,
+        )
+
         self.graph_view = KnowledgeGraphView(
             center,
             on_open_note=self._open_note_from_graph,
             on_close=lambda: self.set_graph_view(False),
             on_refresh=self._refresh_graph_view,
+            on_toggle_fullscreen=self.toggle_graph_fullscreen,
         )
 
     def _build_context_panel(self) -> None:
@@ -396,6 +449,7 @@ class MainView(ctk.CTkFrame):
             "<Control-N>": lambda: self.new_folder(),
             "<Control-f>": self._focus_search,
             "<Control-I>": self.insert_image_dialog,
+            "<Control-T>": self.seal_current_note_dialog,
             "<Control-S>": self.toggle_sticky_mode,
             "<Control-P>": self.toggle_pin_window,
             "<Control-e>": self.toggle_editor_mode,
@@ -415,6 +469,26 @@ class MainView(ctk.CTkFrame):
         }
         for sequence, action in shortcuts.items():
             root.bind(sequence, lambda _e, action=action: self._run_shortcut(action), add="+")
+        root.bind("<F11>", self._on_graph_f11, add="+")
+        root.bind("<Escape>", self._on_graph_escape, add="+")
+
+    def _on_graph_f11(self, _event=None):
+        if self.vault is None or not self.graph_visible:
+            return None
+        self.toggle_graph_fullscreen()
+        return "break"
+
+    def _on_graph_escape(self, _event=None):
+        if self.vault is None or not (self.graph_visible and self.graph_fullscreen):
+            return None
+        focused = self.controller.focus_get()
+        if focused is not None and (
+            focused == self.graph_view.filter_entry
+            or focused == getattr(self.graph_view.filter_entry, "_entry", None)
+        ):
+            return None
+        self.set_graph_fullscreen(False)
+        return "break"
 
     def _run_shortcut(self, action):
         if self.vault is None or self.controller.focus_get() is None:
@@ -507,6 +581,14 @@ class MainView(ctk.CTkFrame):
         else:
             self._show_empty_state()
         self._apply_editor_theme()
+        ready_capsules = [
+            n for n in self._all_notes
+            if (meta := parse_capsule(n.content)) is not None and meta.is_ready()
+        ]
+        if ready_capsules:
+            count = len(ready_capsules)
+            label = "1 Time Capsule is ready to open!" if count == 1 else f"{count} Time Capsules are ready to open!"
+            self.status.configure(text=label, text_color=Colors.primary)
         if cf.get_preference("tutorial_completed", "") != "1":
             self.start_tutorial()
 
@@ -548,6 +630,9 @@ class MainView(ctk.CTkFrame):
         self.set_sticky_mode(False, announce=False)
         self.set_pinned(False, announce=False)
         self.set_reading_mode(False, announce=False)
+        self._close_vault_switcher()
+        self._capsule_open = False
+        self.capsule_overlay.hide()
         self.md_controller.reset()
         self.md_controller.clear_media_cache()
         self._set_title_text("")
@@ -792,7 +877,17 @@ class MainView(ctk.CTkFrame):
                 notes = notes + [n for fid, items in notes_by_folder.items() if fid and fid not in known_folders
                                  for n in items]
             for note in sorted(notes, key=lambda item: (item.title or "Untitled").casefold()):
-                self._make_row(("note", note.id), depth, note.title or "Untitled", "note")
+                meta = parse_capsule(note.content)
+                if meta is not None:
+                    self._make_row(
+                        ("note", note.id),
+                        depth,
+                        note.title or "Untitled",
+                        "capsule",
+                        hint=short_capsule_badge(meta.unlock_at),
+                    )
+                else:
+                    self._make_row(("note", note.id), depth, note.title or "Untitled", "note")
 
         render(0, 0)
         if not self._rows:
@@ -802,15 +897,26 @@ class MainView(ctk.CTkFrame):
 
     def _render_search_results(self, query: str) -> None:
         pattern = re.compile(re.escape(query), re.IGNORECASE)
-        matches = [note for note in self._filtered_notes()
-                   if query in note.title.casefold() or pattern.search(note.content) is not None]
+        matches = []
+        for note in self._filtered_notes():
+            meta = parse_capsule(note.content)
+            if meta is not None:
+                if query in note.title.casefold() or (meta.hint and query in meta.hint.casefold()):
+                    matches.append((note, meta))
+            elif query in note.title.casefold() or pattern.search(note.content) is not None:
+                matches.append((note, None))
         if not matches:
             ctk.CTkLabel(self.tree, text="No matching notes", font=Fonts.small, text_color=Colors.text_faint,
                          anchor="w").pack(fill="x", padx=12, pady=8)
             return
-        for note in sorted(matches, key=lambda item: item.title.casefold()):
+        for note, meta in sorted(matches, key=lambda item: item[0].title.casefold()):
             path = " / ".join(self._folder_path(note.folder_id))
-            self._make_row(("note", note.id), 0, note.title or "Untitled", "note", hint=path)
+            if meta is not None:
+                badge = short_capsule_badge(meta.unlock_at)
+                hint = f"{badge} · {path}" if path else badge
+                self._make_row(("note", note.id), 0, note.title or "Untitled", "capsule", hint=hint)
+            else:
+                self._make_row(("note", note.id), 0, note.title or "Untitled", "note", hint=path)
 
     def _make_row(self, key: TreeKey, depth: int, text: str, icon: str, chevron: str | None = None,
                   hint: str = "") -> None:
@@ -934,6 +1040,7 @@ class MainView(ctk.CTkFrame):
         if key is None or key[0] == "folder":
             parent = key[1] if key else 0
             menu.add_command(label="New note", command=lambda: self.new_note(parent))
+            menu.add_command(label="New Time Capsule…", command=lambda: self.new_time_capsule_dialog(parent))
             menu.add_command(label="New folder", command=lambda: self.new_folder(parent))
             if key:
                 expanded = key[1] in self.expanded_folders
@@ -947,6 +1054,12 @@ class MainView(ctk.CTkFrame):
                 menu.add_command(label="Export vault as .zip…", command=lambda: self.export_vault_zip(0))
         else:
             menu.add_command(label="Open", command=lambda: self.open_note(key[1]))
+            target_note = self._note(key[1])
+            if target_note is not None and not is_time_capsule(target_note.content):
+                menu.add_command(
+                    label="Seal as Time Capsule…",
+                    command=lambda nid=key[1]: self.seal_current_note_dialog(nid),
+                )
             if self.vault.is_encrypted:
                 menu.add_command(label="Download note…", command=lambda: self.download_note(key[1]))
             menu.add_separator()
@@ -985,12 +1098,115 @@ class MainView(ctk.CTkFrame):
             if self.tutorial_overlay is not None and self.tutorial_overlay.active:
                 self.tutorial_overlay.stop()
             self.save()
-            self.graph_view.set_graph_data(self._all_notes, self._note_links, self.note_id)
+            self.graph_view.set_graph_data(
+                self._all_notes, self._note_links, self.note_id, folders=self._folders
+            )
             self.graph_view.grid(row=0, column=0, rowspan=3, sticky="nsew")
             self.graph_view.lift()
         else:
+            if self.graph_fullscreen:
+                self.set_graph_fullscreen(False)
             self.graph_view.stop()
             self.graph_view.grid_remove()
+
+    @staticmethod
+    def _sync_win32_topmost(root: tk.Misc, topmost: bool) -> None:
+        """Explicitly enforce Win32 HWND_TOPMOST / HWND_NOTOPMOST so Tk cannot leave a window stuck on top."""
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetAncestor(root.winfo_id(), 2)  # GA_ROOT
+            if not hwnd:
+                return
+            user32.SetWindowPos.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            user32.SetWindowPos.restype = ctypes.c_bool
+            insert_after = ctypes.c_void_p(-1 if topmost else -2)  # HWND_TOPMOST / HWND_NOTOPMOST
+            user32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                0x0002 | 0x0001 | 0x0010,  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+            )
+        except (AttributeError, OSError, tk.TclError):
+            pass
+
+    def toggle_graph_fullscreen(self) -> None:
+        if not self.graph_visible:
+            return
+        self.set_graph_fullscreen(not self.graph_fullscreen)
+
+    def set_graph_fullscreen(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self.graph_fullscreen:
+            return
+        root = self.controller
+        if enabled:
+            if not self.graph_visible:
+                return
+            if self.sticky_mode:
+                self.set_sticky_mode(False, announce=False)
+            self._graph_prev_context_visible = self._context_visible
+            try:
+                self._graph_prev_state = str(root.state())
+            except tk.TclError:
+                self._graph_prev_state = "normal"
+            try:
+                self._graph_prev_zoomed_attr = bool(root.attributes("-zoomed"))
+            except tk.TclError:
+                self._graph_prev_zoomed_attr = False
+            self.graph_fullscreen = True
+            self.sidebar_frame.grid_remove()
+            self.sidebar_divider.grid_remove()
+            self.context_divider.grid_remove()
+            self.context_panel.grid_remove()
+            # Maximize window instead of Tk's Win32 -fullscreen, which forces HWND_TOPMOST above all apps
+            try:
+                root.state("zoomed")
+            except tk.TclError:
+                try:
+                    root.attributes("-zoomed", True)
+                except tk.TclError:
+                    pass
+            self._sync_win32_topmost(root, self.pinned)
+            self.graph_view.set_fullscreen_state(True)
+            self.graph_view.reset_camera()
+            self.graph_view.lift()
+        else:
+            self.graph_fullscreen = False
+            if self._graph_prev_state != "zoomed" and not self._graph_prev_zoomed_attr:
+                try:
+                    root.attributes("-zoomed", False)
+                except tk.TclError:
+                    pass
+                try:
+                    if str(root.state()) == "zoomed":
+                        root.state("normal")
+                except tk.TclError:
+                    pass
+            try:
+                root.attributes("-topmost", self.pinned)
+            except tk.TclError:
+                pass
+            self._sync_win32_topmost(root, self.pinned)
+            if not self.sticky_mode:
+                self.sidebar_frame.grid()
+                self.sidebar_divider.grid()
+                self._set_context_visible(self._graph_prev_context_visible)
+            self.graph_view.set_fullscreen_state(False)
+            if self.graph_visible:
+                self.graph_view.reset_camera()
 
     def _open_note_from_graph(self, note_id: int) -> None:
         self.set_graph_view(False)
@@ -1006,6 +1222,7 @@ class MainView(ctk.CTkFrame):
             self._note_links,
             self.note_id,
             preserve_positions=False,
+            folders=self._folders,
         )
 
     # ------------------------------------------------------------ navigation
@@ -1058,12 +1275,237 @@ class MainView(ctk.CTkFrame):
         fwd_ok = self.can_go_forward()
         self.back_button.configure(
             state="normal" if back_ok else "disabled",
-            image=icon_image("arrow_left", 16, "muted" if back_ok else "faint"),
+            image=icon_image("arrow_left", 16, "strong" if back_ok else "muted"),
         )
         self.forward_button.configure(
             state="normal" if fwd_ok else "disabled",
-            image=icon_image("arrow_right", 16, "muted" if fwd_ok else "faint"),
+            image=icon_image("arrow_right", 16, "strong" if fwd_ok else "muted"),
         )
+
+    # -------------------------------------------------------- vault switcher
+    def _close_vault_switcher(self) -> None:
+        root = self.controller
+        if self._vault_popover_click_bind:
+            try:
+                root.unbind("<Button-1>", self._vault_popover_click_bind)
+            except tk.TclError:
+                pass
+            self._vault_popover_click_bind = None
+        if self._vault_popover_esc_bind:
+            try:
+                root.unbind("<Escape>", self._vault_popover_esc_bind)
+            except tk.TclError:
+                pass
+            self._vault_popover_esc_bind = None
+        if self._vault_popover is not None:
+            try:
+                if self._vault_popover.winfo_exists():
+                    self._vault_popover.destroy()
+            except tk.TclError:
+                pass
+            self._vault_popover = None
+
+    def _on_vault_popover_outside_click(self, event) -> None:
+        pop = self._vault_popover
+        if pop is None or not pop.winfo_exists():
+            self._close_vault_switcher()
+            return
+        widget_str = str(getattr(event, "widget", ""))
+        if widget_str.startswith(str(pop)) or widget_str.startswith(str(self.vault_switcher)):
+            return
+        self._close_vault_switcher()
+
+    def _show_vault_switcher_menu(self, _event=None) -> str:
+        if not self.vault:
+            return "break"
+        if self._vault_popover is not None and self._vault_popover.winfo_exists():
+            self._close_vault_switcher()
+            return "break"
+
+        vaults, _ = cf.read_config() if cf.search_config() else ([], "")
+        current = self.vault.name
+        ordered = sorted(vaults, key=lambda n: (n != current, n.casefold()))
+
+        pop = ctk.CTkFrame(
+            self,
+            width=252,
+            fg_color=Colors.card,
+            border_width=1,
+            border_color=Colors.border,
+            corner_radius=Metrics.radius_lg,
+        )
+        self._vault_popover = pop
+
+        ctk.CTkLabel(
+            pop, text="SWITCH VAULT", font=Fonts.section, text_color=Colors.text_faint, anchor="w"
+        ).pack(fill="x", padx=12, pady=(10, 4))
+
+        max_rows = min(len(ordered), 6)
+        list_h = max(36, max_rows * 34 + 4)
+        if len(ordered) > 6:
+            list_container = ctk.CTkScrollableFrame(
+                pop,
+                fg_color="transparent",
+                corner_radius=0,
+                width=228,
+                height=list_h,
+                scrollbar_button_color=Colors.border,
+                scrollbar_button_hover_color=Colors.text_faint,
+            )
+            list_container.pack(fill="x", padx=6, pady=(0, 4))
+        else:
+            list_container = ctk.CTkFrame(pop, fg_color="transparent")
+            list_container.pack(fill="x", padx=6, pady=(0, 4))
+
+        for name in ordered:
+            is_active = name == current
+            is_fs = cf.is_filesystem_vault(name)
+            row = ctk.CTkFrame(
+                list_container,
+                height=32,
+                corner_radius=Metrics.radius - 1,
+                fg_color=Colors.selected if is_active else "transparent",
+                cursor="arrow" if is_active else "hand2",
+            )
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+
+            ico = ctk.CTkLabel(
+                row,
+                text="",
+                image=icon_image("folder" if is_fs else "lock", 14, "primary" if is_active else "muted"),
+                width=22,
+                cursor="arrow" if is_active else "hand2",
+            )
+            ico.pack(side="left", padx=(6, 4))
+            lbl = ctk.CTkLabel(
+                row,
+                text=name,
+                font=Fonts.body_bold if is_active else Fonts.body,
+                text_color=Colors.text,
+                anchor="w",
+                cursor="arrow" if is_active else "hand2",
+            )
+            lbl.pack(side="left", fill="x", expand=True)
+            tag_text = "Active" if is_active else ("Folder" if is_fs else "Vault")
+            tag = ctk.CTkLabel(
+                row,
+                text=tag_text,
+                font=Fonts.small,
+                text_color=Colors.primary if is_active else Colors.text_faint,
+                anchor="e",
+                cursor="arrow" if is_active else "hand2",
+            )
+            tag.pack(side="right", padx=(4, 8))
+
+            if not is_active:
+                def _select(_e=None, target=name) -> None:
+                    self._close_vault_switcher()
+                    self.switch_vault(target)
+
+                for part in (row, ico, lbl, tag):
+                    part.bind("<Button-1>", _select)
+                    part.bind("<Enter>", lambda _e, r=row: r.configure(fg_color=Colors.hover))
+                    part.bind("<Leave>", lambda _e, r=row: r.configure(fg_color="transparent"))
+
+        ctk.CTkFrame(pop, height=1, fg_color=Colors.border).pack(fill="x", padx=10, pady=4)
+
+        def _action_row(icon_name: str, text: str, cmd) -> None:
+            btn = ctk.CTkButton(
+                pop,
+                text=text,
+                image=icon_image(icon_name, 14, "muted"),
+                compound="left",
+                anchor="w",
+                height=30,
+                corner_radius=Metrics.radius - 1,
+                fg_color="transparent",
+                hover_color=Colors.hover,
+                text_color=Colors.text,
+                font=Fonts.small,
+                command=lambda: (self._close_vault_switcher(), cmd()),
+            )
+            btn.pack(fill="x", padx=6, pady=(0, 3))
+
+        _action_row("edit", "Rename current vault…", self.rename_current_vault_dialog)
+        _action_row("arrow_left", "All vaults (Welcome)…", lambda: self.lock(navigate=True))
+        ctk.CTkFrame(pop, height=4, fg_color="transparent").pack()
+
+        pop.place(x=12, y=50)
+        pop.lift()
+        self._vault_popover_click_bind = self.controller.bind(
+            "<Button-1>", self._on_vault_popover_outside_click, add="+"
+        )
+        self._vault_popover_esc_bind = self.controller.bind(
+            "<Escape>", lambda _e: self._close_vault_switcher(), add="+"
+        )
+        return "break"
+
+    def switch_vault(self, target_name: str) -> None:
+        """Close the current vault and switch to ``target_name``."""
+        if not self.vault or target_name == self.vault.name:
+            return
+        if cf.is_filesystem_vault(target_name):
+            self.lock(navigate=False)
+            cf.update_config(target_name)
+            self.controller.show_frame("MainView", context={"vault_name": target_name, "password": ""})
+        else:
+            self.lock(navigate=False)
+            self.controller.show_frame("LoginView", context={"vault_name": target_name})
+
+    def rename_current_vault_dialog(self) -> None:
+        if not self.vault:
+            return
+        old_name = self.vault.name
+        is_enc = self.vault.is_encrypted
+        dlg = Dialog(self, "Rename vault", width=380)
+        subtitle = (
+            f"Choose a new name for “{old_name}”. Encrypted vaults lock briefly so the database file can be renamed."
+            if is_enc
+            else f"Choose a new display name for “{old_name}”."
+        )
+        dlg.heading("Rename vault", subtitle)
+        field_label(dlg.body, "Vault name").pack(fill="x", pady=(14, 4))
+        entry = text_entry(dlg.body, old_name)
+        entry.pack(fill="x")
+        entry.insert(0, old_name)
+        entry.select_range(0, "end")
+        err = ctk.CTkLabel(dlg.body, text="", font=Fonts.small, text_color=Colors.error, anchor="w")
+        err.pack(fill="x", pady=(6, 0))
+
+        def accept() -> None:
+            new_name = entry.get().strip()
+            if not new_name or new_name == old_name:
+                dlg.close()
+                return
+            if is_enc:
+                self.lock(navigate=False)
+                try:
+                    cleaned = cf.rename_vault(old_name, new_name)
+                except (ValueError, FileExistsError, OSError) as exc:
+                    err.configure(text=str(exc))
+                    return
+                dlg.close()
+                self.controller.show_frame("LoginView", context={"vault_name": cleaned})
+            else:
+                try:
+                    cleaned = cf.rename_vault(old_name, new_name)
+                except (ValueError, FileExistsError, OSError) as exc:
+                    err.configure(text=str(exc))
+                    return
+                dlg.close()
+                if self.vault:
+                    self.vault.name = cleaned
+                    self.vault_label.configure(text=cleaned)
+                    self._update_breadcrumb()
+                    self.status.configure(text=f"Renamed vault to {cleaned}", text_color=Colors.text_faint)
+
+        row = dlg.actions()
+        primary_button(row, "Rename", accept, width=96).pack(side="right")
+        secondary_button(row, "Cancel", dlg.close, width=86).pack(side="right", padx=(0, 8))
+        entry.bind("<Return>", lambda _e: accept())
+        dlg.present()
+        dlg.after(60, entry.focus_set)
 
     def navigate_back(self) -> None:
         if not self.can_go_back():
@@ -1131,18 +1573,34 @@ class MainView(ctk.CTkFrame):
         else:
             self._update_nav_buttons()
         self.empty_state.grid_forget()
-        self._set_title_text(note.title)
-        self.md_controller.reset()
-        self._set_editor_text(note.content)
-        if was_large:
-            self._release_memory()
-        self.editor.mark_set("insert", "1.0")
-        self.editor.see("1.0")
-        self.render_markdown()
-        if self.md_controller.reading_mode:
-            self.status.configure(text="Reading mode", text_color=Colors.primary)
+        capsule_meta = parse_capsule(note.content)
+        if capsule_meta is not None:
+            self._capsule_open = True
+            self._set_title_text(note.title)
+            self.md_controller.reset()
+            self._set_editor_text("")
+            self.empty_hint.place_forget()
+            self._empty_hint_hidden = True
+            self.capsule_overlay.show_capsule(note.title, capsule_meta)
+            if capsule_meta.is_ready():
+                self.status.configure(text="Time Capsule ready to open!", text_color=Colors.primary)
+            else:
+                self.status.configure(text="Sealed Time Capsule", text_color=Colors.text_faint)
         else:
-            self.status.configure(text=f"Edited {note.updated_at}" if note.updated_at else "", text_color=Colors.text_faint)
+            self._capsule_open = False
+            self.capsule_overlay.hide()
+            self._set_title_text(note.title)
+            self.md_controller.reset()
+            self._set_editor_text(note.content)
+            if was_large:
+                self._release_memory()
+            self.editor.mark_set("insert", "1.0")
+            self.editor.see("1.0")
+            self.render_markdown()
+            if self.md_controller.reading_mode:
+                self.status.configure(text="Reading mode", text_color=Colors.primary)
+            else:
+                self.status.configure(text=f"Edited {note.updated_at}" if note.updated_at else "", text_color=Colors.text_faint)
         self._update_breadcrumb()
         previous_expanded = set(self.expanded_folders)
         self._expand_to(note.folder_id)
@@ -1155,6 +1613,8 @@ class MainView(ctk.CTkFrame):
 
     def _show_empty_state(self) -> None:
         self.note_id = None
+        self._capsule_open = False
+        self.capsule_overlay.hide()
         self.md_controller.reset()
         self._set_title_text("")
         self._set_editor_text("")
@@ -1189,6 +1649,123 @@ class MainView(ctk.CTkFrame):
         self.open_note(note_id)
         self.title.focus_set()
         self.title.select_range(0, "end")
+
+    def new_time_capsule_dialog(self, folder_id: int | None = None) -> NewCapsuleDialog | None:
+        """Open a starter-prompt dialog to write a new Time Capsule note."""
+        if not self.vault:
+            return None
+        target_folder = self._target_folder() if folder_id is None else folder_id
+
+        def on_create(title: str, body: str) -> None:
+            if not self.vault:
+                return
+            if self.graph_visible:
+                self.set_graph_view(False)
+            if self.md_controller.reading_mode:
+                self.set_reading_mode(False, announce=False)
+            self.save()
+            existing = {note.title.casefold() for note in self._all_notes}
+            unique_title, num = title, 1
+            while unique_title.casefold() in existing:
+                num += 1
+                unique_title = f"{title} {num}"
+            nid = self.vault.create_note(unique_title, body, folder_id=target_folder)
+            self._reload()
+            self._expand_to(target_folder)
+            self.refresh_tree()
+            self.open_note(nid)
+            self.editor.focus_set()
+            self.status.configure(
+                text="Write your message, then click the hourglass (Ctrl+Shift+T) to seal",
+                text_color=Colors.primary,
+            )
+
+        dlg = NewCapsuleDialog(self, on_create)
+        dlg.present()
+        return dlg
+
+    def seal_current_note_dialog(self, note_id: int | None = None) -> SealCapsuleDialog | None:
+        """Open the Time Capsule sealing dialog for the active (or specified) note."""
+        if not self.vault:
+            return None
+        target_id = note_id if note_id is not None else self.note_id
+        if target_id is None:
+            return self.new_time_capsule_dialog()
+        if target_id == self.note_id and not self._capsule_open:
+            self.save()
+        note = self._note(target_id)
+        if note is None:
+            return None
+        if is_time_capsule(note.content):
+            self.open_note(target_id)
+            self.status.configure(text="This note is already sealed as a Time Capsule", text_color=Colors.text_faint)
+            return None
+
+        dlg = SealCapsuleDialog(
+            self,
+            note.title,
+            on_seal=lambda unlock_dt, hint: self.seal_note(target_id, unlock_dt, hint=hint),
+        )
+        dlg.present()
+        return dlg
+
+    def seal_note(self, note_id: int, unlock_at, *, hint: str = "") -> bool:
+        """Encrypt and seal ``note_id`` until ``unlock_at``, persisting immediately to the vault."""
+        if not self.vault:
+            return False
+        if note_id == self.note_id and not self._capsule_open:
+            self.save()
+        note = self._note(note_id)
+        if note is None or is_time_capsule(note.content):
+            return False
+        try:
+            sealed_content = seal_capsule(note.content, unlock_at, hint=hint)
+        except ValueError as exc:
+            self.status.configure(text=str(exc), text_color=Colors.error)
+            return False
+        self.vault.save_note(note.id, note.title, sealed_content, note.folder_id)
+        self._reload()
+        self.refresh_tree()
+        if self.note_id == note.id:
+            self.note_id = None
+            self.open_note(note.id, record_history=False)
+        self.status.configure(
+            text=f"Time Capsule sealed until {unlock_at.strftime('%b %d, %Y')}",
+            text_color=Colors.primary,
+        )
+        return True
+
+    def _unseal_current_capsule(self, force: bool = False) -> bool:
+        """Decrypt and restore the currently viewed Time Capsule note."""
+        if not self.vault or self.note_id is None:
+            return False
+        note = self._note(self.note_id)
+        if note is None:
+            return False
+        meta = parse_capsule(note.content)
+        if meta is None:
+            return False
+        try:
+            plaintext = unseal_capsule(note.content, force=force)
+        except CapsuleLockedError as exc:
+            self.status.configure(text=str(exc), text_color=Colors.error)
+            return False
+        except ValueError as exc:
+            self.status.configure(text=f"Could not open Time Capsule: {exc}", text_color=Colors.error)
+            return False
+
+        self.vault.save_note(note.id, note.title, plaintext, note.folder_id)
+        self._capsule_open = False
+        self.capsule_overlay.hide()
+        self._reload()
+        self.refresh_tree()
+        target_id = note.id
+        self.note_id = None
+        self.open_note(target_id, record_history=False)
+        sealed_str = meta.sealed_at.strftime("%b %d, %Y")
+        action = "Seal broken early" if force else "Time Capsule opened"
+        self.status.configure(text=f"{action} · Originally sealed {sealed_str}", text_color=Colors.primary)
+        return True
 
     def delete_current_note(self) -> None:
         if self.note_id:
@@ -1322,7 +1899,7 @@ class MainView(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ save
     def queue_save(self, event=None) -> None:
-        if self.note_id is None or self.md_controller.reading_mode or (
+        if self.note_id is None or self._capsule_open or self.md_controller.reading_mode or (
             event is not None
             and event.keysym
             in {
@@ -1345,7 +1922,7 @@ class MainView(ctk.CTkFrame):
 
     def save(self, _event=None):
         self._cancel_save()
-        if not (self.vault and self.note_id):
+        if not (self.vault and self.note_id) or self._capsule_open:
             return "break"
         title = self.title.get().strip() or "Untitled"
         content = self.editor.get("1.0", "end-1c")
@@ -1526,7 +2103,7 @@ class MainView(ctk.CTkFrame):
 
     def copy_selection_or_note(self) -> bool:
         """Copy the current editor selection (text and/or images), or the entire note if nothing is selected."""
-        if not self.vault or self.note_id is None:
+        if not self.vault or self.note_id is None or self._capsule_open:
             return False
         tb = self.editor._textbox
         if tb.tag_ranges("sel") or self.md_controller.selected_or_active_image_target():
@@ -1535,7 +2112,7 @@ class MainView(ctk.CTkFrame):
 
     def copy_current_note(self) -> bool:
         """Copy the entire open note (title, text, and any embedded images) to the OS clipboard."""
-        if not self.vault or self.note_id is None:
+        if not self.vault or self.note_id is None or self._capsule_open:
             return False
         return self.md_controller.copy_all(title=self.title.get())
 
@@ -1717,6 +2294,7 @@ class MainView(ctk.CTkFrame):
             root.attributes("-topmost", self.pinned)
         except tk.TclError:
             pass
+        self._sync_win32_topmost(root, self.pinned)
         self.pin_button.configure(
             image=icon_image("pin", 17, "primary" if self.pinned else "muted"),
             fg_color=Colors.selected if self.pinned else "transparent",
@@ -1907,7 +2485,7 @@ class MainView(ctk.CTkFrame):
                 self.status.configure(text="", text_color=Colors.text_faint)
 
     def _on_resize(self, _event=None) -> None:
-        if self.sticky_mode:
+        if self.sticky_mode or self.graph_fullscreen:
             return
         logical = self.winfo_width() / ctk.ScalingTracker.get_widget_scaling(self)
         if logical <= 1:  # not mapped yet
@@ -1961,21 +2539,27 @@ class MainView(ctk.CTkFrame):
                 widget_getter=lambda: getattr(self, "insert_image_button", None),
             ),
             TutorialStep(
+                key="time_capsule",
+                title="Time Capsule (Ctrl+Shift+T)",
+                description="Write a message to your future self and seal it until a chosen date. Its text stays encrypted and hidden until the countdown ends.",
+                widget_getter=lambda: getattr(self, "capsule_button", None),
+            ),
+            TutorialStep(
                 key="reading_mode",
                 title="Reading Mode (Ctrl+R)",
-                description="Switch between live Markdown editing and a clean, distraction-free reading view.",
+                description="Lock editing so you can read notes without accidental typing.",
                 widget_getter=lambda: getattr(self, "reading_mode_button", None),
             ),
             TutorialStep(
                 key="graph_view",
                 title="Knowledge Graph (Ctrl+G)",
-                description="Explore how notes connect via [[wiki-links]] in an interactive constellation graph with anti-aliased nodes, live Forces sliders, and Refresh to re-space evenly.",
+                description="Explore [[wiki-links]] in 2D or 3D, switch Hierarchy / Folder / Topics colors under Forces, play Timelapse, press F11 for fullscreen, or hit Refresh to re-space nodes.",
                 widget_getter=lambda: getattr(self, "graph_button", None),
             ),
             TutorialStep(
                 key="sticky_pin",
                 title="Sticky Note & Pin on Top",
-                description="Shrink any window — even maximized or fullscreen — into a compact floating sticky note (Ctrl+Shift+S), or pin above other windows (Ctrl+Shift+P).",
+                description="Shrink the window (including maximized or fullscreen) into a small floating note (Ctrl+Shift+S), or pin it above other windows (Ctrl+Shift+P).",
                 widget_getter=lambda: getattr(self, "sticky_button", None),
             ),
             TutorialStep(
@@ -2187,9 +2771,15 @@ class MainView(ctk.CTkFrame):
             image=icon_image("export", 15), compound="left", anchor="w",
         )
         export_btn.pack(fill="x", pady=3)
+        export_all_btn = secondary_button(
+            container, "Export all vaults backup (.snbak)…", self.export_all_vaults_backup,
+            image=icon_image("export", 15), compound="left", anchor="w",
+        )
+        export_all_btn.pack(fill="x", pady=3)
         for label, action in (("Import Markdown file…", self.import_markdown),
                               ("Import folder of notes…", self.import_directory),
-                              ("Merge another vault…", self.import_database)):
+                              ("Merge another vault…", self.import_database),
+                              ("Import portable backup (.snbak)…", self.import_all_vaults_backup)):
             button = secondary_button(container, label, action, image=icon_image("import", 15), compound="left",
                                       anchor="w")
             button.pack(fill="x", pady=3)
@@ -2321,6 +2911,47 @@ class MainView(ctk.CTkFrame):
         dialog.present()
 
     # ---------------------------------------------------------------- import & export
+    def export_all_vaults_backup(self) -> None:
+        from datetime import date
+        self.save()
+        default_name = f"SecureNotes-Backup-{date.today().isoformat()}{cf.PORTABLE_BUNDLE_EXT}"
+        dest = filedialog.asksaveasfilename(
+            parent=self.winfo_toplevel(),
+            title="Export all vaults as portable backup",
+            initialfile=default_name,
+            defaultextension=cf.PORTABLE_BUNDLE_EXT,
+            filetypes=[("Secure Notes Backup", f"*{cf.PORTABLE_BUNDLE_EXT}"), ("All files", "*.*")],
+        )
+        if not dest:
+            return
+        try:
+            count = cf.export_portable_bundle(dest)
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=str(exc) or "Could not export backup", text_color=Colors.error)
+            return
+        self.status.configure(
+            text=f"Exported {count} vault{'s' if count != 1 else ''} to {Path(dest).name}",
+            text_color=Colors.text_faint,
+        )
+
+    def import_all_vaults_backup(self) -> None:
+        chosen = filedialog.askopenfilename(
+            parent=self.winfo_toplevel(),
+            title="Import Secure Notes portable backup",
+            filetypes=[("Secure Notes Backup", f"*{cf.PORTABLE_BUNDLE_EXT}"), ("ZIP archive", "*.zip"), ("All files", "*.*")],
+        )
+        if not chosen:
+            return
+        try:
+            restored = cf.import_portable_bundle(chosen)
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=str(exc) or "Could not import backup", text_color=Colors.error)
+            return
+        self.status.configure(
+            text=f"Imported {len(restored)} vault{'s' if len(restored) != 1 else ''}: {', '.join(restored)}",
+            text_color=Colors.primary,
+        )
+
     def download_note(self, note_id: int, destination: Path | str | None = None) -> bool:
         """Download a single note from an encrypted database vault to a file on disk."""
         if not self.vault or not self.vault.is_encrypted:

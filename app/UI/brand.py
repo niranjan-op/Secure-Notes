@@ -16,7 +16,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 APP_NAME = "Secure Notes"
-APP_VERSION = "1.5.3"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
+APP_VERSION = "1.5.4"   # keep in sync with packaging/installer.iss and packaging/version_info.txt
 APP_USER_MODEL_ID = "SecureNotes.Desktop.App"
 
 _GRID = 24
@@ -356,6 +356,11 @@ def _draw(name: str, color: str) -> Image.Image:
     elif name == "reset":
         pen.line((5.5, 5.5), (5.5, 18.5))
         pen.line((18, 6), (10.5, 12), (18, 18), closed=True)
+    elif name == "capsule":
+        pen.line((6, 3.5), (18, 3.5))
+        pen.line((6, 20.5), (18, 20.5))
+        pen.line((7.5, 3.5), (7.5, 7.5), (12, 12), (16.5, 7.5), (16.5, 3.5))
+        pen.line((7.5, 20.5), (7.5, 16.5), (12, 12), (16.5, 16.5), (16.5, 20.5))
     elif name == "sticky":
         pen.line((5, 4), (19, 4), (20, 5), (20, 14.5), (14.5, 20), (5, 20), (4, 19), (4, 5), closed=True)
         pen.line((14.5, 20), (14.5, 15.5), (15.5, 14.5), (20, 14.5))

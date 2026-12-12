@@ -136,9 +136,8 @@ class MainApp(ctk.CTk):
         dialog = Dialog(self, "Update Available", width=440)
         self.update_dialog = dialog
         dialog.heading(
-            f"Update Available — v{release.version}",
-            f"A newer version of {APP_NAME} (v{release.version}) is available on GitHub. "
-            f"You are currently running v{APP_VERSION}. Would you like to update now?",
+            f"Update Available (v{release.version})",
+            f"Secure Notes v{release.version} is available. You are on v{APP_VERSION}. Update now?",
         )
 
         notes_text = (release.body or "").strip()

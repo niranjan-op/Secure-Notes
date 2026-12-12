@@ -219,7 +219,7 @@ class ImageViewerDialog(ctk.CTkToplevel):
         self.session = ImageEditSession(raw_bytes, name_hint=Path(target).name if target else "image")
 
         self.display_name = Path(target).name if target and not target.startswith("data:") else f"Image{self.session.ext}"
-        self.title(f"{self.display_name} — Image Viewer")
+        self.title(f"{self.display_name} - Image Viewer")
         self.transient(self._owner)
         self.resizable(True, True)
         self.minsize(600, 440)
@@ -624,7 +624,7 @@ class ImageViewerDialog(ctk.CTkToplevel):
         name = label or "previous edit"
         if save_now:
             return self.save_to_note()
-        self._set_status(f"Rewound to {name} — click Save to apply, or continue editing")
+        self._set_status(f"Loaded {name}. Click Save to apply, or keep editing.")
         return True
 
     def rewind_previous(self, *, save_now: bool = False) -> bool:
